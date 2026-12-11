@@ -41,6 +41,48 @@ func TestConfig_DefaultsKept(t *testing.T) {
 	require.Equal(t, uint32(10), conf.Room.EmptyTimeout)
 }
 
+func TestConfig_RtcRelayTCP(t *testing.T) {
+	conf, err := NewConfig("", true, nil, nil)
+	require.NoError(t, err)
+	require.False(t, conf.RtcRelay.Enabled)
+	require.Equal(t, "0.0.0.0:7890", conf.RtcRelay.TCP.Listen)
+	require.Equal(t, 2, conf.RtcRelay.TCP.VideoConnections)
+	require.Equal(t, 100, conf.RtcRelay.TCP.Backpressure.SoftDelayMs)
+	require.Equal(t, int64(8<<20), conf.RtcRelay.TCP.Backpressure.MaxQueueBytes)
+
+	const content = `rtc_relay:
+  enabled: true
+  nats:
+    address: nats://10.0.0.10:4222
+  tcp:
+    listen: 127.0.0.1:7900
+    advertise: 10.0.0.21:7900
+    video_connections: 3
+    tls:
+      cert_file: /etc/livekit/relay.crt
+      key_file: /etc/livekit/relay.key
+      ca_file: /etc/livekit/relay-ca.crt
+    backpressure:
+      soft_delay_ms: 50
+      hard_delay_ms: 200
+      disconnect_delay_ms: 800
+      max_queue_bytes: 1048576`
+	conf, err = NewConfig(content, true, nil, nil)
+	require.NoError(t, err)
+	require.True(t, conf.RtcRelay.Enabled)
+	require.Equal(t, "nats://10.0.0.10:4222", conf.RtcRelay.Nats.Address)
+	require.True(t, conf.RtcRelay.TCP.IsConfigured())
+	require.Equal(t, "127.0.0.1:7900", conf.RtcRelay.TCP.Listen)
+	require.Equal(t, "10.0.0.21:7900", conf.RtcRelay.TCP.Advertise)
+	require.Equal(t, 3, conf.RtcRelay.TCP.VideoConnections)
+	require.True(t, conf.RtcRelay.TCP.TLS.IsConfigured())
+	require.Equal(t, "/etc/livekit/relay-ca.crt", conf.RtcRelay.TCP.TLS.CAFile)
+	require.Equal(t, 50, conf.RtcRelay.TCP.Backpressure.SoftDelayMs)
+	require.Equal(t, 200, conf.RtcRelay.TCP.Backpressure.HardDelayMs)
+	require.Equal(t, 800, conf.RtcRelay.TCP.Backpressure.DisconnectDelayMs)
+	require.Equal(t, int64(1048576), conf.RtcRelay.TCP.Backpressure.MaxQueueBytes)
+}
+
 func TestConfig_UnknownKeys(t *testing.T) {
 	const content = `unknown: 10
 room:

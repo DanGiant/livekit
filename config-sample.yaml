@@ -319,10 +319,26 @@ keys:
 #   max_participant_identity_length: 0
 
 # # rtc relay
-# # configurations to enable rtc relay between livekit servers
+# # same-name room cascading across livekit servers (TCP + FlatBuffer when enabled)
 # rtc_relay:
 #   # is relay enabled
 #   enabled: false
-#   # nats configuration
+#   # nats configuration (room discovery only)
 #   nats:
 #     address: nats.host:4222
+#   # node-to-node TCP link for FlatBuffer relay envelopes
+#   tcp:
+#     listen: 0.0.0.0:7890
+#     # address other nodes should dial; defaults to this node's reachable host:port
+#     advertise: 10.0.0.21:7890
+#     # number of TCP connections for video (audio uses one dedicated connection)
+#     video_connections: 2
+#     tls:
+#       cert_file: /etc/livekit/relay.crt
+#       key_file: /etc/livekit/relay.key
+#       ca_file: /etc/livekit/relay-ca.crt
+#     backpressure:
+#       soft_delay_ms: 100
+#       hard_delay_ms: 300
+#       disconnect_delay_ms: 1000
+#       max_queue_bytes: 8388608

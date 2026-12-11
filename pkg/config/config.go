@@ -305,9 +305,12 @@ func DefaultAPIConfig() APIConfig {
 	}
 }
 
+// RtcRelayConfig enables same-name room cascading across livekit-server nodes.
+// When Enabled is true, node-to-node media/state relay uses TCP + FlatBuffer only.
 type RtcRelayConfig struct {
-	Enabled bool       `yaml:"enabled,omitempty"`
-	Nats    NatsConfig `yaml:"nats,omitempty"`
+	Enabled bool           `yaml:"enabled,omitempty"`
+	Nats    NatsConfig     `yaml:"nats,omitempty"`
+	TCP     RelayTCPConfig `yaml:"tcp,omitempty"`
 }
 
 type NatsConfig struct {
@@ -315,10 +318,41 @@ type NatsConfig struct {
 }
 
 func (r *NatsConfig) IsConfigured() bool {
-	if r.Address != "" {
-		return true
-	}
-	return false
+	return r.Address != ""
+}
+
+// RelayTCPConfig is the node-to-node TCP link used for FlatBuffer cascading.
+type RelayTCPConfig struct {
+	// Listen is the local bind address (e.g. "0.0.0.0:7890").
+	Listen string `yaml:"listen,omitempty"`
+	// Advertise is the address other nodes should dial (host:port).
+	Advertise string `yaml:"advertise,omitempty"`
+	// VideoConnections is the number of TCP connections reserved for video media (default 2).
+	// Audio uses a dedicated connection in addition to these.
+	VideoConnections int                        `yaml:"video_connections,omitempty"`
+	TLS              RelayTCPTLSConfig          `yaml:"tls,omitempty"`
+	Backpressure     RelayTCPBackpressureConfig `yaml:"backpressure,omitempty"`
+}
+
+func (c *RelayTCPConfig) IsConfigured() bool {
+	return c.Listen != "" || c.Advertise != ""
+}
+
+type RelayTCPTLSConfig struct {
+	CertFile string `yaml:"cert_file,omitempty"`
+	KeyFile  string `yaml:"key_file,omitempty"`
+	CAFile   string `yaml:"ca_file,omitempty"`
+}
+
+func (c *RelayTCPTLSConfig) IsConfigured() bool {
+	return c.CertFile != "" && c.KeyFile != ""
+}
+
+type RelayTCPBackpressureConfig struct {
+	SoftDelayMs       int   `yaml:"soft_delay_ms,omitempty"`
+	HardDelayMs       int   `yaml:"hard_delay_ms,omitempty"`
+	DisconnectDelayMs int   `yaml:"disconnect_delay_ms,omitempty"`
+	MaxQueueBytes     int64 `yaml:"max_queue_bytes,omitempty"`
 }
 
 var DefaultConfig = Config{
@@ -401,6 +435,17 @@ var DefaultConfig = Config{
 		Enabled: false,
 		Nats: NatsConfig{
 			Address: "localhost:4222",
+		},
+		TCP: RelayTCPConfig{
+			Listen:           "0.0.0.0:7890",
+			Advertise:        "",
+			VideoConnections: 2,
+			Backpressure: RelayTCPBackpressureConfig{
+				SoftDelayMs:       100,
+				HardDelayMs:       300,
+				DisconnectDelayMs: 1000,
+				MaxQueueBytes:     8 << 20,
+			},
 		},
 	},
 }
