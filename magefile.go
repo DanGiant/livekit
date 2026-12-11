@@ -23,6 +23,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/magefile/mage/mg"
@@ -33,8 +35,12 @@ import (
 )
 
 const (
-	goChecksumFile = ".checksumgo"
-	imageName      = "livekit/livekit-server"
+	goChecksumFile    = ".checksumgo"
+	imageName         = "livekit/livekit-server"
+	flatcVersion      = "24.12.23"
+	flatbuffersSchema = "flatbuffers/relay_link.fbs"
+	flatbuffersOutDir = "pkg/rtc/relaylink"
+	flatbuffersPkgDir = "pkg/rtc/relaylink/fbs"
 )
 
 // Default target to run when none is specified
@@ -182,10 +188,128 @@ func Clean() {
 
 // regenerate code
 func Generate() error {
-	mg.Deps(installDeps, generateWire)
+	mg.Deps(installDeps, generateWire, GenerateFlatbuffers)
 
 	fmt.Println("generating...")
 	return mageutil.Run(context.Background(), "go generate ./...")
+}
+
+// GenerateFlatbuffers regenerates Go bindings from flatbuffers/relay_link.fbs into pkg/rtc/relaylink/fbs.
+func GenerateFlatbuffers() error {
+	flatc, err := findFlatc()
+	if err != nil {
+		return err
+	}
+
+	fmt.Printf("generating flatbuffers with %s...\n", flatc)
+	cmd := exec.Command(flatc, "--go", "--gen-object-api", "--go-namespace", "fbs", "-o", flatbuffersOutDir, flatbuffersSchema)
+	mageutil.ConnectStd(cmd)
+	if err := cmd.Run(); err != nil {
+		return err
+	}
+	return nil
+}
+
+// CheckFlatbuffers fails if committed fbs Go code is out of sync with the schema.
+func CheckFlatbuffers() error {
+	flatc, err := findFlatc()
+	if err != nil {
+		return err
+	}
+
+	tmpDir, err := os.MkdirTemp("", "livekit-flatbuffers-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	outDir := filepath.Join(tmpDir, "relaylink")
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return err
+	}
+
+	cmd := exec.Command(flatc, "--go", "--gen-object-api", "--go-namespace", "fbs", "-o", outDir, flatbuffersSchema)
+	mageutil.ConnectStd(cmd)
+	if err := cmd.Run(); err != nil {
+		return err
+	}
+
+	generated := filepath.Join(outDir, "fbs")
+	diff := exec.Command("diff", "-ru", flatbuffersPkgDir, generated)
+	diff.Stdout = os.Stdout
+	diff.Stderr = os.Stderr
+	if err := diff.Run(); err != nil {
+		return fmt.Errorf("flatbuffers generated code is out of date; run `mage GenerateFlatbuffers`: %w", err)
+	}
+	fmt.Println("flatbuffers generated code is up to date")
+	return nil
+}
+
+// InstallFlatc downloads a pinned flatc binary into tools/bin for local generation.
+func InstallFlatc() error {
+	dest := filepath.Join("tools", "bin", "flatc")
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		return err
+	}
+
+	asset, err := flatcReleaseAsset()
+	if err != nil {
+		return err
+	}
+	url := fmt.Sprintf("https://github.com/google/flatbuffers/releases/download/v%s/%s", flatcVersion, asset)
+	fmt.Printf("downloading %s...\n", url)
+
+	tmpZip := filepath.Join(os.TempDir(), "flatc-"+flatcVersion+".zip")
+	if err := mageutil.Run(context.Background(), fmt.Sprintf("curl -fsSL %s -o %s", url, tmpZip)); err != nil {
+		return err
+	}
+	defer os.Remove(tmpZip)
+
+	unzipDir := filepath.Join(os.TempDir(), "flatc-"+flatcVersion)
+	_ = os.RemoveAll(unzipDir)
+	if err := os.MkdirAll(unzipDir, 0o755); err != nil {
+		return err
+	}
+	defer os.RemoveAll(unzipDir)
+
+	if err := mageutil.Run(context.Background(), fmt.Sprintf("unzip -o %s -d %s", tmpZip, unzipDir)); err != nil {
+		return err
+	}
+
+	src := filepath.Join(unzipDir, "flatc")
+	if err := mageutil.Run(context.Background(), fmt.Sprintf("cp %s %s && chmod +x %s", src, dest, dest)); err != nil {
+		return err
+	}
+	fmt.Printf("installed %s\n", dest)
+	return nil
+}
+
+func findFlatc() (string, error) {
+	if p := os.Getenv("FLATC"); p != "" {
+		if _, err := os.Stat(p); err == nil {
+			return p, nil
+		}
+		return "", fmt.Errorf("FLATC=%s not found", p)
+	}
+	local := filepath.Join("tools", "bin", "flatc")
+	if _, err := os.Stat(local); err == nil {
+		return local, nil
+	}
+	if p, err := exec.LookPath("flatc"); err == nil {
+		return p, nil
+	}
+	return "", fmt.Errorf("flatc not found; run `mage InstallFlatc` or install flatbuffers and ensure flatc is on PATH (need v%s)", flatcVersion)
+}
+
+func flatcReleaseAsset() (string, error) {
+	switch runtime.GOOS {
+	case "darwin":
+		return "Mac.flatc.binary.zip", nil
+	case "linux":
+		return "Linux.flatc.binary.g++-13.zip", nil
+	default:
+		return "", fmt.Errorf("unsupported OS for InstallFlatc: %s (install flatc manually)", runtime.GOOS)
+	}
 }
 
 // code generation for wiring

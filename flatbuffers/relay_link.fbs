@@ -1,0 +1,232 @@
+// Cascading relay link protocol between livekit-server nodes.
+// All application payloads on the node-to-node TCP link use RelayEnvelope.
+
+namespace livekit.relay;
+
+enum VideoQuality : byte {
+  LOW = 0,
+  MEDIUM = 1,
+  HIGH = 2,
+  OFF = 3
+}
+
+enum DisconnectReason : byte {
+  UNKNOWN = 0,
+  CLIENT_INITIATED = 1,
+  DUPLICATE_IDENTITY = 2,
+  SERVER_SHUTDOWN = 3,
+  ROOM_CLOSED = 4
+}
+
+table HeaderExtension {
+  id:uint;
+  uri:string;
+}
+
+table TrackChannel {
+  channel_id:uint;
+  media_conn:uint;
+  ssrc:uint;
+  quality:VideoQuality;
+  mime_type:string;
+  payload_type:uint;
+  clock_rate:uint;
+  channels:uint;
+  fmtp:string;
+  header_extensions:[HeaderExtension];
+}
+
+table ParticipantInfoFb {
+  sid:string;
+  identity:string;
+  name:string;
+  state:byte;
+  metadata:string;
+  attributes_json:string;
+  permission_json:string;
+  is_publisher:bool;
+  kind:byte;
+}
+
+table TrackInfoFb {
+  sid:string;
+  name:string;
+  type:byte;
+  source:byte;
+  muted:bool;
+  width:uint;
+  height:uint;
+  simulcast:bool;
+  mime_type:string;
+  layers:[TrackChannel];
+}
+
+table LinkHello {
+  node_id:string;
+  version:uint;
+  auth_token:string;
+  epoch:ulong;
+  media_conn_ids:[uint];
+}
+
+table LinkHelloAck {
+  node_id:string;
+  epoch:ulong;
+}
+
+table Heartbeat {
+  sent_at_us:ulong;
+}
+
+table TrackPublish {
+  room_id:uint;
+  participant_sid:string;
+  track:TrackInfoFb;
+  channels:[TrackChannel];
+}
+
+table ParticipantJoin {
+  room_id:uint;
+  participant:ParticipantInfoFb;
+  tracks:[TrackPublish];
+}
+
+table RoomSnapshot {
+  room_name:string;
+  room_id:uint;
+  participants:[ParticipantJoin];
+}
+
+table ParticipantUpdate {
+  room_id:uint;
+  participant:ParticipantInfoFb;
+}
+
+table ParticipantLeave {
+  room_id:uint;
+  participant_sid:string;
+  reason:DisconnectReason;
+}
+
+table TrackUnpublish {
+  room_id:uint;
+  track_sid:string;
+}
+
+table TrackMuted {
+  room_id:uint;
+  track_sid:string;
+  muted:bool;
+}
+
+table KeyFrameRequest {
+  channel_id:uint;
+}
+
+table LayerSubscription {
+  track_sid:string;
+  qualities:[VideoQuality];
+}
+
+table SenderReport {
+  channel_id:uint;
+  rtp_time:uint;
+  ntp_time:ulong;
+  packets:uint;
+  octets:uint;
+}
+
+table MediaRtp {
+  channel_id:uint;
+  send_time_us:ulong;
+  layer:ubyte;
+  keyframe:bool;
+  marker:bool;
+  rtp_packet:[ubyte];
+}
+
+table MediaRtcp {
+  channel_id:uint;
+  rtcp_packet:[ubyte];
+}
+
+table DataPacketRelay {
+  room_id:uint;
+  kind:ubyte;
+  sender_identity:string;
+  sender_sid:string;
+  destination_identities:[string];
+  destination_sids:[string];
+  nonce:[ubyte];
+  packet_value_type:ubyte;
+  data_packet_proto:[ubyte];
+}
+
+table RoomUpdate {
+  room_id:uint;
+  room_name:string;
+  metadata:string;
+  active_recording:bool;
+  num_participants:uint;
+  empty_timeout:uint;
+  departure_timeout:uint;
+}
+
+table SpeakerInfoFb {
+  participant_sid:string;
+  level:float;
+  active:bool;
+}
+
+table SpeakersChanged {
+  room_id:uint;
+  speakers:[SpeakerInfoFb];
+}
+
+table ConnectionQualityInfoFb {
+  participant_sid:string;
+  quality:ubyte;
+  score:float;
+}
+
+table ConnectionQualityUpdate {
+  room_id:uint;
+  updates:[ConnectionQualityInfoFb];
+}
+
+table SubscriptionPermissionUpdate {
+  room_id:uint;
+  publisher_sid:string;
+  permission_proto:[ubyte];
+}
+
+union EnvelopeBody {
+  LinkHello,
+  LinkHelloAck,
+  Heartbeat,
+  RoomSnapshot,
+  ParticipantJoin,
+  ParticipantUpdate,
+  ParticipantLeave,
+  TrackPublish,
+  TrackUnpublish,
+  TrackMuted,
+  KeyFrameRequest,
+  LayerSubscription,
+  SenderReport,
+  MediaRtp,
+  MediaRtcp,
+  DataPacketRelay,
+  RoomUpdate,
+  SpeakersChanged,
+  ConnectionQualityUpdate,
+  SubscriptionPermissionUpdate
+}
+
+table RelayEnvelope {
+  seq:ulong;
+  room_id:uint;
+  body:EnvelopeBody;
+}
+
+root_type RelayEnvelope;

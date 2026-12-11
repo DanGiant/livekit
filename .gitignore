@@ -27,3 +27,9 @@ proto/
 .idea/
 
 dist/
+
+# Local FlatBuffers compiler binary (install via mage InstallFlatc or PATH)
+tools/bin/
+
+# Mage compiled binary cache (when MAGEFILE_CACHE is set under repo)
+.magefile/

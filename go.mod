@@ -15,6 +15,7 @@ require (
 	github.com/gammazero/deque v1.0.0
 	github.com/gammazero/workerpool v1.1.3
 	github.com/go-logr/stdr v1.2.2
+	github.com/google/flatbuffers v24.12.23+incompatible
 	github.com/google/uuid v1.6.0
 	github.com/google/wire v0.6.0
 	github.com/gorilla/websocket v1.5.3

@@ -50,6 +50,20 @@ jobs:
           grep -rl deadlock.RWMutex ./pkg | xargs goimports -w
           go mod tidy
 
+      - name: Install flatc
+        run: |
+          set -euo pipefail
+          curl -sL "https://github.com/google/flatbuffers/releases/download/v24.12.23/Linux.flatc.binary.g++-13.zip" -o /tmp/flatc.zip
+          sudo unzip -o /tmp/flatc.zip -d /usr/local/bin
+          sudo chmod +x /usr/local/bin/flatc
+          flatc --version
+
+      - name: Check FlatBuffers generated code
+        uses: magefile/mage-action@v3
+        with:
+          version: latest
+          args: checkFlatbuffers
+
       - name: Mage Build
         uses: magefile/mage-action@v3
         with:
