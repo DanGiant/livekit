@@ -2,13 +2,16 @@ package service
 
 import (
 	"errors"
+	"time"
+
 	"github.com/livekit/livekit-server/pkg/config"
 	"github.com/livekit/livekit-server/pkg/routing"
 	"github.com/livekit/livekit-server/pkg/rpc"
+	"github.com/livekit/livekit-server/pkg/rtc/relaylink"
 	"github.com/livekit/protocol/livekit"
+	"github.com/livekit/protocol/logger"
 	"github.com/livekit/psrpc"
 	"github.com/nats-io/nats.go"
-	"time"
 )
 
 var ErrRtcRelayNotEnabled = errors.New("RTC relay is not enabled")
@@ -21,6 +24,7 @@ type RTCRelayService struct {
 	signalClient *CloudRelaySignalClient
 
 	relaySvcClient rpc.TypedCloudRelayServiceClient
+	linkManager    *relaylink.Manager
 }
 
 func getNatsConnection(conf *config.NatsConfig) (*nats.Conn, error) {
@@ -85,11 +89,55 @@ func NewRTCRelayService(conf config.RtcRelayConfig, node routing.LocalNode, room
 		return nil, err
 	}
 
+	var linkManager *relaylink.Manager
+	if conf.TCP.IsConfigured() {
+		linkManager, err = relaylink.NewManager(relaylink.ManagerParams{
+			LocalNodeID: node.NodeID(),
+			Config:      conf.TCP,
+			Logger:      logger.GetLogger(),
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	return &RTCRelayService{
 		natsConn:       natsConn,
 		bus:            bus,
 		signalServer:   signalServer,
 		signalClient:   &signalClient,
 		relaySvcClient: relaySvcClient,
+		linkManager:    linkManager,
 	}, nil
+}
+
+// Start registers NATS signal topics and starts the TCP FlatBuffer relay listener.
+func (s *RTCRelayService) Start() error {
+	if err := s.signalServer.Start(); err != nil {
+		return err
+	}
+	if s.linkManager != nil {
+		if err := s.linkManager.Start(); err != nil {
+			s.signalServer.Stop()
+			return err
+		}
+	}
+	return nil
+}
+
+// Stop closes the TCP link manager and NATS relay signal server.
+func (s *RTCRelayService) Stop() {
+	if s.linkManager != nil {
+		s.linkManager.Stop()
+	}
+	if s.signalServer != nil {
+		s.signalServer.Stop()
+	}
+	if s.relaySvcClient != nil {
+		s.relaySvcClient.Close()
+	}
+}
+
+func (s *RTCRelayService) LinkManager() *relaylink.Manager {
+	return s.linkManager
 }

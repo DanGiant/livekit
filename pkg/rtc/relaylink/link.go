@@ -1,0 +1,162 @@
+// Copyright 2025 LiveKit, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package relaylink
+
+import (
+	"errors"
+	"net"
+	"sync"
+
+	"github.com/livekit/protocol/livekit"
+	"go.uber.org/atomic"
+)
+
+var (
+	ErrLinkClosed          = errors.New("relaylink: link closed")
+	ErrLinkIncomplete      = errors.New("relaylink: link missing connections")
+	ErrControlExists       = errors.New("relaylink: control connection already set")
+	ErrMediaIndexExists    = errors.New("relaylink: media connection already set")
+	ErrMediaIndexOutOfRange = errors.New("relaylink: media connection index out of range")
+	ErrNilConnection       = errors.New("relaylink: nil connection")
+)
+
+// MediaConnCount returns 1 audio + videoConnections media TCP sockets.
+func MediaConnCount(videoConnections int) int {
+	if videoConnections < 1 {
+		videoConnections = 2
+	}
+	return 1 + videoConnections
+}
+
+// Link is the set of TCP connections between this node and one remote SFU.
+// One control connection + MediaConnCount media connections (audio at index 0).
+type Link struct {
+	RemoteNodeID livekit.NodeID
+	RemoteAddr   string
+
+	mu      sync.RWMutex
+	control net.Conn
+	media   []net.Conn
+	closed  atomic.Bool
+}
+
+func newLink(remoteNodeID livekit.NodeID, remoteAddr string, mediaCount int) *Link {
+	return &Link{
+		RemoteNodeID: remoteNodeID,
+		RemoteAddr:   remoteAddr,
+		media:        make([]net.Conn, mediaCount),
+	}
+}
+
+func (l *Link) Control() net.Conn {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.control
+}
+
+func (l *Link) Media(index int) net.Conn {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	if index < 0 || index >= len(l.media) {
+		return nil
+	}
+	return l.media[index]
+}
+
+func (l *Link) MediaCount() int {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return len(l.media)
+}
+
+func (l *Link) IsComplete() bool {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	if l.control == nil {
+		return false
+	}
+	for _, c := range l.media {
+		if c == nil {
+			return false
+		}
+	}
+	return true
+}
+
+func (l *Link) IsClosed() bool {
+	return l.closed.Load()
+}
+
+func (l *Link) setControl(c net.Conn) error {
+	if c == nil {
+		return ErrNilConnection
+	}
+	if l.closed.Load() {
+		_ = c.Close()
+		return ErrLinkClosed
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.control != nil {
+		return ErrControlExists
+	}
+	l.control = c
+	return nil
+}
+
+func (l *Link) setMedia(index int, c net.Conn) error {
+	if c == nil {
+		return ErrNilConnection
+	}
+	if l.closed.Load() {
+		_ = c.Close()
+		return ErrLinkClosed
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if index < 0 || index >= len(l.media) {
+		return ErrMediaIndexOutOfRange
+	}
+	if l.media[index] != nil {
+		return ErrMediaIndexExists
+	}
+	l.media[index] = c
+	return nil
+}
+
+func (l *Link) Close() error {
+	if !l.closed.CompareAndSwap(false, true) {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	var firstErr error
+	closeOne := func(c net.Conn) {
+		if c == nil {
+			return
+		}
+		if err := c.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	closeOne(l.control)
+	l.control = nil
+	for i, c := range l.media {
+		closeOne(c)
+		l.media[i] = nil
+	}
+	return firstErr
+}

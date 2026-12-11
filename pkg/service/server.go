@@ -207,8 +207,7 @@ func (s *LivekitServer) Start() error {
 	}
 
 	if s.relayService != nil {
-		err := s.relayService.signalServer.Start()
-		if err != nil {
+		if err := s.relayService.Start(); err != nil {
 			return err
 		}
 
@@ -339,8 +338,7 @@ func (s *LivekitServer) Stop(force bool) {
 
 	s.router.Stop()
 	if s.relayService != nil {
-		s.relayService.signalServer.Stop()
-		s.relayService.relaySvcClient.Close()
+		s.relayService.Stop()
 	}
 	close(s.doneChan)
 
