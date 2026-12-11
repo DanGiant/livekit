@@ -1,0 +1,64 @@
+@startuml 02-room-online-discovery
+title 2. 同名 Room 发现（Server A 新建 room，Server B 上已有同名 room）
+
+skinparam sequenceMessageAlign center
+skinparam responseMessageBelowArrow true
+
+participant "RoomManager A" as RA
+participant "SignalClient A" as CA
+participant "nats-server\nRoomOnline @ room.*" as N
+participant "CloudRelayService A\n(环回)" as SA
+participant "CloudRelayService B" as SB
+participant "RoomManager B" as RB
+participant "Room B" as RoomB
+
+RA -> RA : getOrCreateRoom(name)\n本地 Room 创建完成
+RA -> CA : RoomOnline(roomName, isServerNode=true)
+CA -> N : MULTI RoomOnlineRequest\n{roomName, nodeId=A, isServerNode=true}
+
+par 每个订阅了 room.* 的节点都会收到
+  N -> SA : RoomOnlineRequest
+  SA -> SA : HandleRoomOnline\nlocalNodeID == remoteNodeID
+  SA --> N : ErrRoomNotFound\n丢弃环回，不把自己当成远端
+else
+  N -> SB : RoomOnlineRequest
+  SB -> RB : GetRoomByName(roomName)
+  alt B 上没有这个 room
+    RB --> SB : ErrRoomNotFound
+    SB --> N : error，A 不把 B 计入节点列表
+  else B 上已有同名 room
+    RB --> SB : Room
+    SB -> RB : AddRemoteNodeToRoom(room, nodeA)\n仅 isServerNode=true 时
+    RB -> RoomB : NewRemoteRoom(nodeA)\nAddRemoteRoom
+    loop B 上非 recorder、非 dependent，且状态为 JOINED 或 ACTIVE 的本地 participant
+      RB -> RoomB : remoteRoom.AddParticipant(participantID)
+    end
+    note right of RoomB
+      这里只是把 participant 放进 reconcile 队列。
+      真正的信令连接在图 3。
+      方向是 B 的本地 participant 中继到 A。
+    end note
+    SB --> N : RoomOnlineResponse\n{roomName, nodeId=B}
+  end
+end
+
+CA -> CA : 读取响应，直到 channel 关闭或 15s 超时\n丢掉 nodeId == A 的结果
+CA --> RA : nodes = [B, ...]
+
+loop 每个远端 node
+  RA -> RA : NewRemoteRoom(node)\nroom.AddRemoteRoom
+  loop A 上符合条件的本地 participant
+    RA -> RA : remoteRoom.AddParticipant(participantID)
+  end
+end
+
+note over RA, RoomB
+  双向中继由此建立，两条路径互不调用：
+  B→A：B 处理 RoomOnline 时 AddRemoteNodeToRoom
+  A→B：A 收齐 RoomOnlineResponse 后为每个远端 node 建 RemoteRoom
+  之后某侧 participant 变为 ACTIVE，
+  Room.OnParticipantStateChange 会再对已有 RemoteRoom 调用 AddParticipant。
+  状态变为 DISCONNECTED 时调用 RemoveParticipant。
+end note
+
+@enduml

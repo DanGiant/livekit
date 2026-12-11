@@ -1,0 +1,53 @@
+@startuml 05-participant-leave
+title 5. Participant 离开与中继拆除
+
+skinparam sequenceMessageAlign center
+skinparam responseMessageBelowArrow true
+
+participant "Participant P\nServer A" as P
+participant "Room A" as RoomA
+participant "RemoteRoom\nA 指向 B" as RR
+participant "RelayManager" as RM
+participant "RelayParticipant\nA → B" as RP
+participant "nats-server" as N
+participant "RelayIn\nServer B" as PI
+participant "Room B" as RoomB
+participant "Participant Q\nServer B" as Q
+
+== 单个本地 participant 离开 ==
+
+P -> RoomA : 状态变为 DISCONNECTED
+RoomA -> RoomA : broadcastParticipantState\nA 上的其他人看到 P 离开
+RoomA -> RR : OnParticipantStateChange\nRemoveParticipant(P)\n仅当 P 不是 RelayIn
+RR -> RR : reconcile\nneedsEndRelay，state = ENDING
+RR -> RM : RemoveRelayParticipantFromNode(nodeB)
+RM -> RP : UnpublishTrack
+RM -> RM : RemoveRelay(nodeB)\n拆掉 RelayDownTrack
+RR -> RP : Close()
+RP -> N : SignalRequest Leave\nreason = CLIENT_INITIATED
+RP -> RP : 关闭 publisher PeerConnection\n回调 onClose，relaying 回到 IDLE
+N -> PI : Leave
+RoomB -> RoomB : RemoveParticipant(RelayIn)
+RoomB -> Q : ParticipantUpdate\nidentity = P 离开
+Q -> Q : 对应 DownTrack 关闭，订阅结束
+
+== 整个 room 关闭 ==
+
+RoomA -> RoomA : Close()
+loop 每个 RemoteRoom
+  RoomA -> RR : Close()\n停止 reconcileWorker
+end
+note over RoomA, RoomB
+  各条 RelayParticipant 随 participant 关闭或信令断开而 Close。
+  对端 RelayIn 收到 Leave 或信令流结束，再从 Room B 移除。
+end note
+
+note over N
+  RoomOffline 是已注册的 MULTI RPC，topic 同样是 room.*。
+  HandleRoomOffline 会调用 RemoveRemoteNodeFromRoom，
+  但该方法目前是空实现。
+  房间关闭路径也没有发出 RoomOffline。
+  当前实际拆除靠 DISCONNECTED 与 Room.Close。
+end note
+
+@enduml

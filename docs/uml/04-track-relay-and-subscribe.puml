@@ -1,0 +1,91 @@
+@startuml 04-track-relay-and-subscribe
+title 4. 轨道中继与跨 Server 订阅
+
+skinparam sequenceMessageAlign center
+skinparam responseMessageBelowArrow true
+
+participant "Participant P\n落在 Server A" as P
+participant "Room A" as RoomA
+participant "RelayManager\n属于 P" as RM
+participant "MediaTrack" as MT
+participant "RelayParticipant\nA → B" as RP
+participant "nats-server\n信令流" as N
+participant "RelayIn\nidentity = P\n落在 Server B" as PI
+participant "Room B" as RoomB
+participant "Participant Q\n落在 Server B" as Q
+
+== P 发布轨道，A 决定向所有远端节点中继 ==
+
+P -> RoomA : 发布音频或视频
+RoomA -> P : onMediaTrack
+alt P.IsRemoteRelay()
+  P -> P : 不再 AddTrackRelayToAllNodes\n避免把中继进来的轨道再推出去
+else 本地可中继发布者
+  P -> RM : AddTrackRelayToAllNodes(trackID)
+end
+
+RM -> RM : 为每个未关闭的 RelayParticipant\naddTrackRelayToNode
+RM -> RM : reconcileTrackRelay\nneedsRelay
+
+== 在已有的 publisher PC 上把轨道推到 B ==
+
+RM -> MT : AddRelay(RelayParticipant)
+alt 该 track 已经中继到这个 node
+  MT --> RM : errAlreadyRelayed
+else 首次中继
+  MT -> MT : 为每个 simulcast layer 建 LocalTrack\n非 simulcast 建一条 LocalTrack\nRED 会改写成 Opus
+  MT -> RP : PublishTrack 或 PublishSimulcastTrack
+  RP -> N : SignalRequest AddTrack\n{cid, source, layers}
+  N -> PI : HandleParticipantSignal(AddTrack)
+  RP -> RP : publisher PeerConnection.AddTrack\nNegotiate()
+  RP -> N : Offer
+  N -> PI : Offer
+  PI --> N : Answer
+  N --> RP : Answer
+  PI --> N : TrackPublishedResponse
+  N --> RP : 完成本地 publication
+  MT -> MT : NewRelayDownTrack\n挂到 WrappedReceiver
+end
+
+MT -> RP : RTP
+RP -> PI : WebRTC RTP\n不经过 nats-server
+PI -> PI : onMediaTrack\n在 B 上生成新的 track SID
+
+== B 上的人看见轨道并订阅 ==
+
+PI -> RoomB : onTrackPublished
+RoomB -> Q : broadcastParticipantState\nParticipantUpdate 带上 P 的新轨道
+
+alt Q 已经 ACTIVE，且 AutoSubscribe
+  RoomB -> Q : SubscribeToTrack(B 侧 trackID)
+else Q 尚未 ACTIVE，成为 ACTIVE 时
+  RoomB -> Q : subscribeToExistingTracks\n订阅 RelayIn 上已发布的轨道
+else Q 在轨道发布之后才加入
+  RoomB -> Q : JoinResponse.OtherParticipants 含 P 及其轨道
+  RoomB -> Q : 变为 ACTIVE 后 subscribeToExistingTracks
+end
+
+Q -> PI : SFU 订阅 DownTrack
+PI -> Q : RTP
+
+note over P, Q
+  Q 订阅的是 B 上 RelayIn 发布出来的轨道，不是 A 上的原始 track SID。
+  身份相同，所以 Q 看到的发布者仍是 P。
+  媒体路径：
+  P → Server A 的 SFU receiver
+    → RelayDownTrack / LocalTrack
+    → A、B 之间的 publisher PeerConnection
+    → Server B 上的 RelayIn
+    → Server B 的 SFU
+    → Q
+end note
+
+note over P, Q
+  反方向对称，不在这张图里展开：
+  Q 在 B 上发布时，B 的 RelayManager 经 B→A 的 RelayParticipant
+  把轨道推到 A 上 identity = Q 的 RelayIn。
+  A 上的 P 用同样的 ParticipantUpdate + SubscribeToTrack 订阅 Q。
+  两边各自只推本地发布者，RelayIn 不再向外中继。
+end note
+
+@enduml

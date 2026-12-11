@@ -1,0 +1,79 @@
+@startuml 03-participant-signal-relay
+title 3. Participant 信令中继：对端以同一 identity 入房，从而互相看见
+
+skinparam sequenceMessageAlign center
+skinparam responseMessageBelowArrow true
+
+participant "Room A" as RoomA
+participant "RemoteRoom\nA 指向 B" as RR
+participant "RoomManager A" as RA
+participant "RelayParticipant\nA 侧推流端" as RP
+participant "nats-server\nRoomSignalRelay @ nodeB" as N
+participant "CloudRelayService B" as SB
+participant "RoomManager B" as RB
+participant "RelayIn\nParticipantImpl\nidentity = P" as PI
+participant "Room B" as RoomB
+participant "Participant Q\n落在 B 上" as Q
+
+== 触发 ==
+
+alt 已有 RemoteRoom，且 P 已在房内
+  RoomA -> RR : AddParticipant(P)\n来自 RoomOnline 扫描或 AddRemoteNodeToRoom
+else P 之后才变为 ACTIVE
+  RoomA -> RR : OnParticipantStateChange(ACTIVE)\nAddParticipant(P)
+end
+RR -> RR : reconcileWorker\nneedsBeginRelay，state = STARTING
+
+== 打开到目标节点的信令流 ==
+
+RR -> RA : CreateRelayParticipantToNode(P, nodeB, room)
+RA -> RA : 构造 ParticipantRelayInit\nIdentity / SID 与源端相同\nCanSubscribe = false\nCanPublish 保持原值\nAutoSubscribe = false
+RA -> N : OpenStream RoomSignalRelay(nodeB)
+N -> SB : 建立 server stream\n只打到 nodeB（single_server）
+RA -> N : RoomSignalRelayRequest\nStartRelaySession\n{room, identity, sid, grants, client, connectionId}
+N -> SB : 首包
+
+SB -> SB : 首包不是 StartRelaySession 则失败\nstream.Hijack()
+SB -> RB : HandleRelaySession\nStartRelayInSession
+RB -> PI : NewParticipant\nIsRemoteRelay = true\nAutoSubscribe = false\nSID、Identity 与 P 相同
+RB -> RoomB : Join(RelayIn)
+RoomB -> PI : JoinResponse\nOtherParticipants 含 B 上已有的人
+RoomB --> N : SignalResponse 经 RoomSignalRelayResponse 送回
+note over RoomB, Q
+  RelayIn 状态变化时 Room 调用
+  broadcastParticipantState。
+  Q 收到 ParticipantUpdate，列表里出现 identity = P 的参与者。
+  Q 若在 RelayIn 之后加入，JoinResponse.OtherParticipants 同样包含 P。
+end note
+
+RA -> RP : NewRelaySignalClient(reqSink, resSource)\nNewRelayParticipant
+RR -> RP : participant.AddRelayParticipantToNode(nodeB, rp)
+note right of RP
+  若 P 此时已经发布轨道，
+  RelayManager 会立刻把这些 trackID 放入中继队列。
+  见时序图 4。
+end note
+RR -> RP : Start()
+
+== publisher WebRTC，信令仍走这条 NATS 流 ==
+
+RP -> RP : 配置 publisher PeerConnection\n创建 reliable / lossy DataChannel
+RP -> RP : RelaySignalClient.Start()\n读 JoinResponse，状态记为 JOINED
+RP -> RP : OnJoin → publisher.Negotiate()
+RP -> N : SignalRequest Offer\n以及后续 Trickle
+N -> PI : rtcSessionWorker\nHandleParticipantSignal\n与普通客户端同一条处理路径
+PI --> N : Answer + Trickle
+N --> RP : SetRemoteDescription\nAddICECandidate
+RP -> PI : ICE 连通后的媒体面\n不经过 nats-server
+
+note over RP, PI
+  这条连接是单向 publisher：A 推、B 收。
+  RelayIn 的 CanSubscribe 与 AutoSubscribe 都是 false，
+  不会去订阅 Q 的轨道，因此不会把 B 的媒体再转发回 A。
+  Q 的媒体由对称的另一条中继（B→A）送回，见时序图 4 的注释。
+  之后信令帧都包在 RoomSignalRelayRequest.requests
+  与 RoomSignalRelayResponse.responses 里，带 seq。
+  RelayParticipant 周期性发送 PingReq；信令 sink 关闭则拆掉这条中继。
+end note
+
+@enduml

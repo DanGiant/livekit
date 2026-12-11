@@ -1,0 +1,38 @@
+@startuml 01-service-startup
+title 1. 启动：接入 nats-server，注册 CloudRelayService
+
+skinparam sequenceMessageAlign center
+skinparam responseMessageBelowArrow true
+
+participant "LivekitServer" as S
+participant "RTCRelayService" as R
+participant "nats-server" as N
+participant "CloudRelaySignalServer" as C
+participant "RoomManager" as M
+
+S -> R : NewRTCRelayService(rtc_relay)
+
+alt rtc_relay.enabled == false
+  R --> S : 返回 nil，不启用级联
+else NATS 已配置
+  R -> N : nats.Connect(address)\nAllowReconnect=true, MaxReconnect=-1, ReconnectWait=15s
+  N --> R : Conn
+  R -> R : psrpc.NewNatsMessageBus(conn)
+
+  R -> C : NewDefaultCloudRelaySignalServer\nroomName = "room.*"
+  C -> N : RegisterAllRoomTopics("room.*")\n订阅 RoomOnline / RoomOffline\npsrpc MULTI，topic 为字面量 room.*
+  note right of C
+    启动时注册一次通配 topic，
+    不按 room 逐个订阅。
+    room 名放在请求体里，不放在 topic 里。
+  end note
+
+  R -> R : NewTypedCloudRelayServiceClient(nodeID)
+  R -> R : NewCloudRelayServiceSignalClient
+
+  S -> C : signalServer.Start()
+  C -> N : RegisterAllNodeTopics(nodeID)\n订阅 RoomSignalRelay\nserver stream，single_server
+  S -> M : roomManager.relaySignalClient = signalClient
+end
+
+@enduml
