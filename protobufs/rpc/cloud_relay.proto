@@ -112,11 +112,15 @@ message RoomOnlineRequest {
   string room_name = 1;
   string node_id = 2;
   bool is_server_node = 3;
+  // TCP FlatBuffer relay listen address advertised by the requesting node (host:port).
+  string relay_addr = 4;
 }
 
 message RoomOnlineResponse {
   string room_name = 1;
   string node_id = 2;
+  // TCP FlatBuffer relay listen address advertised by the responding node (host:port).
+  string relay_addr = 3;
 }
 
 message RoomOfflineRequest {

@@ -18,11 +18,17 @@ import (
 	"time"
 )
 
+// RemoteRelayNode is a peer SFU discovered via RoomOnline, including its TCP relay advertise address.
+type RemoteRelayNode struct {
+	NodeID    livekit.NodeID
+	RelayAddr string
+}
+
 //counterfeiter:generate . SessionHandler
 type RelaySessionHandler interface {
 	Logger(ctx context.Context) logger.Logger
 
-	HandleRoomOnline(ctx context.Context, roomName livekit.RoomName, fromNode livekit.NodeID, isServerNode bool) error
+	HandleRoomOnline(ctx context.Context, roomName livekit.RoomName, fromNode livekit.NodeID, isServerNode bool, relayAddr string) error
 
 	HandleRoomOffline(ctx context.Context, roomName livekit.RoomName, fromNode livekit.NodeID) error
 
@@ -45,10 +51,10 @@ func (s *defaultRelaySessionHandler) Logger(ctx context.Context) logger.Logger {
 	return logger.GetLogger()
 }
 
-func (s *defaultRelaySessionHandler) HandleRoomOnline(ctx context.Context, roomName livekit.RoomName, remoteNode livekit.NodeID, isServerNode bool) error {
+func (s *defaultRelaySessionHandler) HandleRoomOnline(ctx context.Context, roomName livekit.RoomName, remoteNode livekit.NodeID, isServerNode bool, relayAddr string) error {
 
 	logger.Infow("HandleRoomOnline", "roomName", roomName,
-		"localNodeID", s.roomManager.currentNode.NodeID(), "remoteNodeID", remoteNode)
+		"localNodeID", s.roomManager.currentNode.NodeID(), "remoteNodeID", remoteNode, "relayAddr", relayAddr)
 
 	if s.roomManager.currentNode.NodeID() == remoteNode {
 		logger.Infow("loopback request, abandoned!", "roomName", roomName,
@@ -66,8 +72,8 @@ func (s *defaultRelaySessionHandler) HandleRoomOnline(ctx context.Context, roomN
 
 	if isServerNode {
 		logger.Infow("add remote node", "roomName", roomName,
-			"localNodeID", s.roomManager.currentNode.NodeID(), "remoteNodeID", remoteNode)
-		s.roomManager.AddRemoteNodeToRoom(ctx, roomName, remoteNode)
+			"localNodeID", s.roomManager.currentNode.NodeID(), "remoteNodeID", remoteNode, "relayAddr", relayAddr)
+		s.roomManager.AddRemoteNodeToRoom(ctx, roomName, remoteNode, relayAddr)
 	}
 
 	return nil
@@ -154,7 +160,7 @@ func (s *defaultRelaySessionHandler) HandleRelaySession(
 //counterfeiter:generate . SignalClient
 type CloudRelaySignalClient interface {
 	ActiveCount() int
-	RoomOnline(ctx context.Context, roomName livekit.RoomName, isServerNode bool) (nodes *[]livekit.NodeID, err error)
+	RoomOnline(ctx context.Context, roomName livekit.RoomName, isServerNode bool) (nodes []RemoteRelayNode, err error)
 	RoomOffline(ctx context.Context, roomName livekit.RoomName) (nodes *[]livekit.NodeID, err error)
 	StartParticipantRelaySignal(ctx context.Context, roomName livekit.RoomName, toNode livekit.NodeID, pri routing.ParticipantRelayInit) (connectionID livekit.ConnectionID, reqSink routing.MessageSink, resSource routing.MessageSource, err error)
 }
@@ -164,21 +170,23 @@ type cloudRelayServiceSignalClient struct {
 	roomName  livekit.RoomName
 	config    config.SignalRelayConfig
 	client    rpc.TypedCloudRelayServiceClient
+	relayAddr string
 	active    atomic.Int32
 }
 
 func NewCloudRelayServiceSignalClientFromTypedClient(nodeID livekit.NodeID, roomName livekit.RoomName, bus psrpc.MessageBus,
-	config config.SignalRelayConfig, c rpc.TypedCloudRelayServiceClient) (CloudRelaySignalClient, error) {
+	config config.SignalRelayConfig, c rpc.TypedCloudRelayServiceClient, relayAddr string) (CloudRelaySignalClient, error) {
 	return &cloudRelayServiceSignalClient{
 		localNode: nodeID,
 		roomName:  roomName,
 		config:    config,
 		client:    c,
+		relayAddr: relayAddr,
 	}, nil
 }
 
 func NewCloudRelayServiceSignalClient(nodeID livekit.NodeID, roomName livekit.RoomName, bus psrpc.MessageBus,
-	config config.SignalRelayConfig) (CloudRelaySignalClient, error) {
+	config config.SignalRelayConfig, relayAddr string) (CloudRelaySignalClient, error) {
 	c, err := rpc.NewTypedCloudRelayServiceClient(
 		nodeID, roomName, bus,
 		middleware.WithClientMetrics(lrpc.PSRPCMetricsObserver{}),
@@ -193,6 +201,7 @@ func NewCloudRelayServiceSignalClient(nodeID livekit.NodeID, roomName livekit.Ro
 		roomName:  roomName,
 		config:    config,
 		client:    c,
+		relayAddr: relayAddr,
 	}, nil
 }
 
@@ -200,21 +209,22 @@ func (r *cloudRelayServiceSignalClient) ActiveCount() int {
 	return int(r.active.Load())
 }
 
-func (r *cloudRelayServiceSignalClient) RoomOnline(ctx context.Context, roomName livekit.RoomName, isServerNode bool) (*[]livekit.NodeID, error) {
+func (r *cloudRelayServiceSignalClient) RoomOnline(ctx context.Context, roomName livekit.RoomName, isServerNode bool) ([]RemoteRelayNode, error) {
 	req := &rpc.RoomOnlineRequest{
 		RoomName:     string(roomName),
 		NodeId:       string(r.localNode),
 		IsServerNode: isServerNode,
+		RelayAddr:    r.relayAddr,
 	}
 	res, err := r.client.RoomOnline(context.Background(), rpc.RoomTopic("room.*"), req)
 	if err != nil {
 		logger.Errorw("RoomOnline failed! ", err,
-			"roomName", roomName)
+			"roomName", roomName, "relayAddr", r.relayAddr)
 		log.Printf("RoomOnline failed! error: %v", err)
 		return nil, err
 	}
 
-	nodes := make([]livekit.NodeID, 0)
+	nodes := make([]RemoteRelayNode, 0)
 	timeout := time.After(15 * time.Second)
 
 	for {
@@ -226,7 +236,7 @@ func (r *cloudRelayServiceSignalClient) RoomOnline(ctx context.Context, roomName
 				if len(nodes) == 0 {
 					return nil, ErrRoomNotFound
 				}
-				return &nodes, nil
+				return nodes, nil
 			}
 
 			if resp == nil || resp.Result == nil {
@@ -235,7 +245,10 @@ func (r *cloudRelayServiceSignalClient) RoomOnline(ctx context.Context, roomName
 
 			if resp.Result.RoomName == req.RoomName &&
 				resp.Result.NodeId != string(r.localNode) {
-				nodes = append(nodes, livekit.NodeID(resp.Result.NodeId))
+				nodes = append(nodes, RemoteRelayNode{
+					NodeID:    livekit.NodeID(resp.Result.NodeId),
+					RelayAddr: resp.Result.RelayAddr,
+				})
 			}
 
 		case <-timeout:
@@ -244,7 +257,7 @@ func (r *cloudRelayServiceSignalClient) RoomOnline(ctx context.Context, roomName
 			if len(nodes) == 0 {
 				return nil, ErrRoomNotFound
 			}
-			return &nodes, nil
+			return nodes, nil
 		}
 	}
 }
@@ -385,11 +398,12 @@ func NewCloudRelaySignalServer(
 	bus psrpc.MessageBus,
 	config config.SignalRelayConfig,
 	sessionHandler RelaySessionHandler,
+	relayAddr string,
 ) (*CloudRelaySignalServer, error) {
 	s, err := rpc.NewTypedCloudRelayServiceServer(
 		nodeID,
 		roomName,
-		&CloudRelayService{region, nodeID, sessionHandler, config},
+		&CloudRelayService{region, nodeID, sessionHandler, config, relayAddr},
 		bus,
 		middleware.WithServerMetrics(lrpc.PSRPCMetricsObserver{}),
 		psrpc.WithServerChannelSize(config.StreamBufferSize),
@@ -406,9 +420,10 @@ func NewDefaultCloudRelaySignalServer(
 	bus psrpc.MessageBus,
 	config config.SignalRelayConfig,
 	roomManager *RoomManager,
+	relayAddr string,
 ) (r *CloudRelaySignalServer, err error) {
 	return NewCloudRelaySignalServer(currentNode.NodeID(), roomName, currentNode.Region(), bus, config,
-		&defaultRelaySessionHandler{currentNode, roomName, roomManager})
+		&defaultRelaySessionHandler{currentNode, roomName, roomManager}, relayAddr)
 }
 
 func (s *CloudRelaySignalServer) Start() error {

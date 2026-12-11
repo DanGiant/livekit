@@ -27,6 +27,8 @@ type RemoteRoomParams struct {
 	RoomManager  RemoteRoomManager
 	Room         types.Room
 	RemoteNodeID livekit.NodeID
+	// RelayAddr is the peer's TCP FlatBuffer relay advertise address (host:port).
+	RelayAddr string
 }
 
 type RemoteRoom struct {
@@ -36,6 +38,7 @@ type RemoteRoom struct {
 	roomManager          RemoteRoomManager
 	room                 types.Room
 	remoteNodeID         livekit.NodeID
+	relayAddr            string
 	participantRelayings map[livekit.ParticipantID]*participantRelaying
 	reconcileCh          chan livekit.ParticipantID
 	closeCh              chan struct{}
@@ -54,6 +57,7 @@ func NewRemoteRoom(params RemoteRoomParams) *RemoteRoom {
 		roomManager:          params.RoomManager,
 		room:                 params.Room,
 		remoteNodeID:         params.RemoteNodeID,
+		relayAddr:            params.RelayAddr,
 		participantRelayings: make(map[livekit.ParticipantID]*participantRelaying),
 		reconcileCh:          make(chan livekit.ParticipantID, 50),
 		closeCh:              make(chan struct{}),
@@ -68,6 +72,20 @@ func NewRemoteRoom(params RemoteRoomParams) *RemoteRoom {
 
 func (m *RemoteRoom) GetRemoteNodeID() livekit.NodeID {
 	return m.remoteNodeID
+}
+
+func (m *RemoteRoom) GetRelayAddr() string {
+	m.lock.RLock()
+	defer m.lock.RUnlock()
+	return m.relayAddr
+}
+
+func (m *RemoteRoom) SetRelayAddr(addr string) {
+	m.lock.Lock()
+	defer m.lock.Unlock()
+	if addr != "" {
+		m.relayAddr = addr
+	}
 }
 
 func (m *RemoteRoom) GetRelayParticipant(participantID livekit.ParticipantID) *relay.RelayParticipant {

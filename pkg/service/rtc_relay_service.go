@@ -67,7 +67,8 @@ func NewRTCRelayService(conf config.RtcRelayConfig, node routing.LocalNode, room
 		StreamBufferSize: 1000,
 		ConnectAttempts:  3,
 	}
-	signalServer, err := NewDefaultCloudRelaySignalServer(node, roomName, bus, signalRelayConfig, roomManager)
+	relayAddr := conf.TCP.Advertise
+	signalServer, err := NewDefaultCloudRelaySignalServer(node, roomName, bus, signalRelayConfig, roomManager, relayAddr)
 	if err != nil {
 		return nil, err
 	}
@@ -78,7 +79,7 @@ func NewRTCRelayService(conf config.RtcRelayConfig, node routing.LocalNode, room
 		return nil, err
 	}
 
-	signalClient, err := NewCloudRelayServiceSignalClientFromTypedClient(node.NodeID(), roomName, bus, signalRelayConfig, relaySvcClient)
+	signalClient, err := NewCloudRelayServiceSignalClientFromTypedClient(node.NodeID(), roomName, bus, signalRelayConfig, relaySvcClient, relayAddr)
 	if err != nil {
 		//log.Fatalf("create relay service client failed! %v", err)
 		return nil, err

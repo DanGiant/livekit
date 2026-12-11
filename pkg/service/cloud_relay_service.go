@@ -17,19 +17,21 @@ type CloudRelayService struct {
 	nodeID         livekit.NodeID
 	sessionHandler RelaySessionHandler
 	config         config.SignalRelayConfig
+	relayAddr      string
 }
 
 func (s *CloudRelayService) RoomOnline(ctx context.Context, req *rpc.RoomOnlineRequest) (*rpc.RoomOnlineResponse, error) {
-	logger.Infow("receive RoomOnline request", "RoomName", req.RoomName, "RemoteNodeID", req.NodeId)
+	logger.Infow("receive RoomOnline request", "RoomName", req.RoomName, "RemoteNodeID", req.NodeId, "RelayAddr", req.RelayAddr)
 
-	err := s.sessionHandler.HandleRoomOnline(ctx, livekit.RoomName(req.RoomName), livekit.NodeID(req.NodeId), req.IsServerNode)
+	err := s.sessionHandler.HandleRoomOnline(ctx, livekit.RoomName(req.RoomName), livekit.NodeID(req.NodeId), req.IsServerNode, req.RelayAddr)
 	if err == nil {
 		logger.Infow("handle RoomOnline request success",
-			"RoomName", req.RoomName, "RemoteNodeID", req.NodeId)
+			"RoomName", req.RoomName, "RemoteNodeID", req.NodeId, "LocalRelayAddr", s.relayAddr)
 
 		return &rpc.RoomOnlineResponse{
-			RoomName: req.RoomName,
-			NodeId:   string(s.nodeID),
+			RoomName:  req.RoomName,
+			NodeId:    string(s.nodeID),
+			RelayAddr: s.relayAddr,
 		}, nil
 	} else {
 		if errors.Is(err, ErrRoomNotFound) {

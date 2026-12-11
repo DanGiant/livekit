@@ -1049,15 +1049,17 @@ func (r *RoomManager) getOrCreateRoom(ctx context.Context, createRoom *livekit.C
 			signalClient := *r.relaySignalClient
 			nodes, err := signalClient.RoomOnline(ctx, roomName, true)
 			if err == nil {
-				if len(*nodes) > 0 {
+				if len(nodes) > 0 {
 					logger.Infow("relay service RoomOnline request find remote room",
-						"RoomName", roomName, "RemoteRoomNum", len(*nodes))
-					for _, node := range *nodes {
+						"RoomName", roomName, "RemoteRoomNum", len(nodes))
+					for _, node := range nodes {
 						remoteRoom := rtc.NewRemoteRoom(rtc.RemoteRoomParams{
 							Logger:       newRoom.Logger,
 							RoomManager:  r,
 							Room:         newRoom,
-							RemoteNodeID: node})
+							RemoteNodeID: node.NodeID,
+							RelayAddr:    node.RelayAddr,
+						})
 						newRoom.AddRemoteRoom(remoteRoom)
 
 						participants := newRoom.GetLocalParticipants()
@@ -1066,7 +1068,8 @@ func (r *RoomManager) getOrCreateRoom(ctx context.Context, createRoom *livekit.C
 						for _, p := range participants {
 
 							logger.Infow("relay service find a remote room",
-								"RoomName", roomName, "RemoteNodeID", string(node),
+								"RoomName", roomName, "RemoteNodeID", string(node.NodeID),
+								"RelayAddr", node.RelayAddr,
 								"IsRecorder", p.IsRecorder(), "IsDependent", p.IsDependent(), "IsPublisher", p.IsPublisher(),
 								"State", p.State().String())
 
@@ -1078,7 +1081,8 @@ func (r *RoomManager) getOrCreateRoom(ctx context.Context, createRoom *livekit.C
 						}
 
 						logger.Infow("relay service find a remote room",
-							"RoomName", roomName, "RemoteNodeID", string(node),
+							"RoomName", roomName, "RemoteNodeID", string(node.NodeID),
+							"RelayAddr", node.RelayAddr,
 							"LocalParticipantNum", len(participants), "RelayedNum", relayedNum)
 					}
 				} else {
@@ -1095,7 +1099,7 @@ func (r *RoomManager) getOrCreateRoom(ctx context.Context, createRoom *livekit.C
 	return newRoom, nil
 }
 
-func (r *RoomManager) AddRemoteNodeToRoom(ctx context.Context, roomName livekit.RoomName, fromNode livekit.NodeID) {
+func (r *RoomManager) AddRemoteNodeToRoom(ctx context.Context, roomName livekit.RoomName, fromNode livekit.NodeID, relayAddr string) {
 	// get remote-room
 	r.lock.RLock()
 	defer r.lock.RUnlock()
@@ -1108,14 +1112,18 @@ func (r *RoomManager) AddRemoteNodeToRoom(ctx context.Context, roomName livekit.
 
 	remoteRoom, _ := room.GetRemoteRoom(fromNode)
 	if remoteRoom == nil {
-		logger.Infow("AddRemoteNodeToRoom: create remote room", "roomName", roomName, "remoteNode", fromNode)
+		logger.Infow("AddRemoteNodeToRoom: create remote room", "roomName", roomName, "remoteNode", fromNode, "relayAddr", relayAddr)
 
 		remoteRoom = rtc.NewRemoteRoom(rtc.RemoteRoomParams{
 			Logger:       room.Logger,
 			RoomManager:  r,
 			Room:         room,
-			RemoteNodeID: fromNode})
+			RemoteNodeID: fromNode,
+			RelayAddr:    relayAddr,
+		})
 		room.AddRemoteRoom(remoteRoom)
+	} else {
+		remoteRoom.SetRelayAddr(relayAddr)
 	}
 
 	if remoteRoom != nil {
