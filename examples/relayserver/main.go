@@ -65,7 +65,7 @@ func main() {
 		StreamBufferSize: 1000,
 		ConnectAttempts:  3,
 	}
-	server, err := service.NewDefaultCloudRelaySignalServer(node, roomName, bus, signalRelayConfig, nil)
+	server, err := service.NewDefaultCloudRelaySignalServer(node, roomName, bus, signalRelayConfig, nil, "")
 	if err != nil {
 		log.Fatalf("Failed to create server: %v\n", err)
 		os.Exit(1)

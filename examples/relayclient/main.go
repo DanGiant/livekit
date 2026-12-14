@@ -78,7 +78,7 @@ func main() {
 		StreamBufferSize: 1000,
 		ConnectAttempts:  3,
 	}
-	relayServiceClient, err := service.NewCloudRelayServiceSignalClientFromTypedClient(localNode, roomName, bus, signalRelayConfig, client)
+	relayServiceClient, err := service.NewCloudRelayServiceSignalClientFromTypedClient(localNode, roomName, bus, signalRelayConfig, client, "")
 	if err != nil {
 		log.Fatalf("create relay service client failed! %v", err)
 		os.Exit(1)
@@ -92,14 +92,15 @@ func main() {
 		os.Exit(1)
 	}
 
-	if len(*nodes) == 0 {
+	if len(nodes) == 0 {
 		log.Fatalf("No online nodes found!")
 		os.Exit(1)
 	}
 
-	log.Printf("RoomOnline echo %d room(s)\n", len(*nodes))
+	log.Printf("RoomOnline echo %d room(s)\n", len(nodes))
 
-	for _, toNode := range *nodes {
+	for _, remote := range nodes {
+		toNode := remote.NodeID
 		go func() {
 			sid := livekit.ParticipantID(guid.New(utils.ParticipantPrefix))
 			log.Printf("Trying to create relay signal to node: %s for participant: %s\n", string(toNode), string(sid))
