@@ -296,6 +296,7 @@ func (s *LivekitServer) Start() error {
 	}()
 
 	go s.backgroundWorker()
+	go s.processCPUWorker()
 
 	// give time for Serve goroutine to start
 	time.Sleep(100 * time.Millisecond)
