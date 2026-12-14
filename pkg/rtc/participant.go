@@ -166,6 +166,9 @@ type ParticipantParams struct {
 	FireOnTrackBySdp               bool
 	DisableCodecRegression         bool
 	IsRemoteRelay                  bool
+	// TransportMode selects WebRTC PeerConnection vs RelayLink (no TransportManager).
+	// TransportModeRelayLink implies IsRemoteRelay.
+	TransportMode types.TransportMode
 }
 
 type ParticipantImpl struct {
@@ -317,7 +320,12 @@ func NewParticipant(params ParticipantParams) (*ParticipantImpl, error) {
 	p.grants.Store(params.Grants.Clone())
 	p.SetResponseSink(params.Sink)
 	p.setupEnabledCodecs(params.PublishEnabledCodecs, params.SubscribeEnabledCodecs, params.ClientConf.GetDisabledCodecs())
-	p.isRemoteRelay.Store(params.IsRemoteRelay)
+	if params.TransportMode == types.TransportModeRelayLink {
+		params.IsRemoteRelay = true
+		p.params.IsRemoteRelay = true
+		p.params.TransportMode = types.TransportModeRelayLink
+	}
+	p.isRemoteRelay.Store(params.IsRemoteRelay || params.TransportMode == types.TransportModeRelayLink)
 
 	if p.supervisor != nil {
 		p.supervisor.OnPublicationError(p.onPublicationError)
@@ -329,9 +337,11 @@ func NewParticipant(params ParticipantParams) (*ParticipantImpl, error) {
 		return nil, err
 	}
 
-	err = p.setupTransportManager()
-	if err != nil {
-		return nil, err
+	if p.params.TransportMode != types.TransportModeRelayLink {
+		err = p.setupTransportManager()
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	p.setupUpTrackManager()
@@ -357,6 +367,9 @@ func (p *ParticipantImpl) GetAdaptiveStream() bool {
 }
 
 func (p *ParticipantImpl) GetPacer() pacer.Pacer {
+	if p.TransportManager == nil {
+		return pacer.NewPassThrough(p.params.Logger, nil)
+	}
 	return p.TransportManager.GetSubscriberPacer()
 }
 
@@ -604,7 +617,10 @@ func (p *ParticipantImpl) SetPermission(permission *livekit.ParticipantPermissio
 	onParticipantUpdate := p.onParticipantUpdate
 	onClaimsChanged := p.onClaimsChanged
 
-	isPublisher := canPublish && p.TransportManager.IsPublisherEstablished()
+	isPublisher := canPublish
+	if p.TransportManager != nil {
+		isPublisher = canPublish && p.TransportManager.IsPublisherEstablished()
+	}
 	p.requireBroadcast = p.requireBroadcast || isPublisher
 	p.lock.Unlock()
 
@@ -831,7 +847,7 @@ func (p *ParticipantImpl) OnClaimsChanged(callback func(types.LocalParticipant))
 }
 
 func (p *ParticipantImpl) HandleSignalSourceClose() {
-	p.TransportManager.SetSignalSourceValid(false)
+	p.SetSignalSourceValid(false)
 
 	if !p.HasConnected() {
 		_ = p.Close(false, types.ParticipantCloseReasonSignalSourceClose, false)
@@ -889,6 +905,9 @@ func (p *ParticipantImpl) synthesizeAddTrackRequests(offer webrtc.SessionDescrip
 
 // HandleOffer an offer from remote participant, used when clients make the initial connection
 func (p *ParticipantImpl) HandleOffer(offer webrtc.SessionDescription) error {
+	if p.TransportManager == nil {
+		return ErrNoPeerConnection
+	}
 	p.pubLogger.Debugw("received offer", "transport", livekit.SignalTarget_PUBLISHER, "offer", offer)
 
 	if p.params.UseOneShotSignallingMode {
@@ -928,6 +947,9 @@ func (p *ParticipantImpl) GetAnswer() (webrtc.SessionDescription, error) {
 	if p.IsClosed() || p.IsDisconnected() {
 		return webrtc.SessionDescription{}, ErrParticipantSessionClosed
 	}
+	if p.TransportManager == nil {
+		return webrtc.SessionDescription{}, ErrNoPeerConnection
+	}
 
 	answer, err := p.TransportManager.GetAnswer()
 	if err != nil {
@@ -942,6 +964,9 @@ func (p *ParticipantImpl) GetAnswer() (webrtc.SessionDescription, error) {
 // HandleAnswer handles a client answer response, with subscriber PC, server initiates the
 // offer and client answers
 func (p *ParticipantImpl) HandleAnswer(answer webrtc.SessionDescription) {
+	if p.TransportManager == nil {
+		return
+	}
 	p.subLogger.Debugw("received answer", "transport", livekit.SignalTarget_SUBSCRIBER, "answer", answer)
 
 	/* from server received join request to client answer
@@ -1038,7 +1063,9 @@ func (p *ParticipantImpl) SetMigrateInfo(
 		p.setIsPublisher(true)
 	}
 
-	p.TransportManager.SetMigrateInfo(previousOffer, previousAnswer, dataChannels)
+	if p.TransportManager != nil {
+		p.TransportManager.SetMigrateInfo(previousOffer, previousAnswer, dataChannels)
+	}
 }
 
 func (p *ParticipantImpl) IsReconnect() bool {
@@ -1097,7 +1124,9 @@ func (p *ParticipantImpl) Close(sendLeave bool, reason types.ParticipantCloseRea
 	// Close will block.
 	go func() {
 		p.SubscriptionManager.Close(isExpectedToResume)
-		p.TransportManager.Close()
+		if p.TransportManager != nil {
+			p.TransportManager.Close()
+		}
 		p.RelayManager.Close()
 
 		p.metricsCollector.Stop()
@@ -1119,7 +1148,10 @@ func (p *ParticipantImpl) CloseReason() types.ParticipantCloseReason {
 // Negotiate subscriber SDP with client, if force is true, will cancel pending
 // negotiate task and negotiate immediately
 func (p *ParticipantImpl) Negotiate(force bool) {
-	if p.params.UseOneShotSignallingMode {
+	if p.params.UseOneShotSignallingMode || p.IsRelayLinkTransport() {
+		return
+	}
+	if p.TransportManager == nil {
 		return
 	}
 
@@ -1165,12 +1197,14 @@ func (p *ParticipantImpl) setupMigrationTimerLocked() {
 		//
 		p.SubscriptionManager.Close(true)
 
-		p.TransportManager.SubscriberClose()
+		if p.TransportManager != nil {
+			p.TransportManager.SubscriberClose()
+		}
 	})
 }
 
 func (p *ParticipantImpl) MaybeStartMigration(force bool, onStart func()) bool {
-	if p.params.UseOneShotSignallingMode {
+	if p.params.UseOneShotSignallingMode || p.IsRelayLinkTransport() || p.TransportManager == nil {
 		return false
 	}
 
@@ -1230,11 +1264,15 @@ func (p *ParticipantImpl) SetMigrateState(s types.MigrateState) {
 
 	switch s {
 	case types.MigrateStateSync:
-		p.TransportManager.ProcessPendingPublisherOffer()
+		if p.TransportManager != nil {
+			p.TransportManager.ProcessPendingPublisherOffer()
+		}
 
 	case types.MigrateStateComplete:
 		p.params.Logger.Infow("migration complete")
-		p.TransportManager.ProcessPendingPublisherDataChannels()
+		if p.TransportManager != nil {
+			p.TransportManager.ProcessPendingPublisherDataChannels()
+		}
 		go p.cacheForwarderState()
 	}
 
@@ -1249,7 +1287,7 @@ func (p *ParticipantImpl) MigrateState() types.MigrateState {
 
 // ICERestart restarts subscriber ICE connections
 func (p *ParticipantImpl) ICERestart(iceConfig *livekit.ICEConfig) {
-	if p.params.UseOneShotSignallingMode {
+	if p.params.UseOneShotSignallingMode || p.TransportManager == nil {
 		return
 	}
 
@@ -1351,8 +1389,8 @@ func (p *ParticipantImpl) CanSubscribeMetrics() bool {
 func (p *ParticipantImpl) Verify() bool {
 	state := p.State()
 	isActive := state != livekit.ParticipantInfo_JOINING && state != livekit.ParticipantInfo_JOINED
-	p.logger.Infow("verify participant", "state", state, "OneShotMode", p.params.UseOneShotSignallingMode, "isActive", isActive)
-	if p.params.UseOneShotSignallingMode {
+	p.params.Logger.Infow("verify participant", "state", state, "OneShotMode", p.params.UseOneShotSignallingMode, "isActive", isActive)
+	if p.params.UseOneShotSignallingMode && p.TransportManager != nil {
 		isActive = isActive && p.TransportManager.HasPublisherEverConnected()
 	}
 
@@ -1385,6 +1423,9 @@ func (p *ParticipantImpl) onTrackSubscribed(subTrack types.SubscribedTrack) {
 		if err != nil {
 			return
 		}
+		if p.TransportManager == nil {
+			return
+		}
 		if p.params.UseOneShotSignallingMode {
 			if p.TransportManager.HasPublisherEverConnected() {
 				dt := subTrack.DownTrack()
@@ -1405,6 +1446,9 @@ func (p *ParticipantImpl) onTrackSubscribed(subTrack types.SubscribedTrack) {
 
 // onTrackUnsubscribed handles post-processing after a track is unsubscribed
 func (p *ParticipantImpl) onTrackUnsubscribed(subTrack types.SubscribedTrack) {
+	if p.TransportManager == nil {
+		return
+	}
 	p.TransportManager.RemoveSubscribedTrack(subTrack)
 }
 
@@ -1434,7 +1478,9 @@ func (p *ParticipantImpl) UpdateMediaRTT(rtt uint32) {
 	p.rttUpdatedAt = now
 	p.lastRTT = rtt
 	p.lock.Unlock()
-	p.TransportManager.UpdateMediaRTT(rtt)
+	if p.TransportManager != nil {
+		p.TransportManager.UpdateMediaRTT(rtt)
+	}
 
 	for _, pt := range p.GetPublishedTracks() {
 		pt.(types.LocalMediaTrack).SetRTT(rtt)
@@ -1645,6 +1691,9 @@ func (p *ParticipantImpl) setupRelayManager() {
 }
 
 func (p *ParticipantImpl) MetricsCollectorTimeToCollectMetrics() {
+	if p.TransportManager == nil {
+		return
+	}
 	publisherRTT, ok := p.TransportManager.GetPublisherRTT()
 	if ok {
 		p.metricsCollector.AddPublisherRTT(p.Identity(), float32(publisherRTT))
@@ -1679,7 +1728,9 @@ func (p *ParticipantImpl) MetricsReporterBatchReady(mb *livekit.MetricsBatch) {
 		return
 	}
 
-	p.TransportManager.SendDataPacket(livekit.DataPacket_RELIABLE, dpData)
+	if p.TransportManager != nil {
+		p.TransportManager.SendDataPacket(livekit.DataPacket_RELIABLE, dpData)
+	}
 }
 
 func (p *ParticipantImpl) setupMetrics() {
@@ -2360,6 +2411,12 @@ func (p *ParticipantImpl) GetPendingTrack(trackID livekit.TrackID) *livekit.Trac
 }
 
 func (p *ParticipantImpl) HasConnected() bool {
+	if p.IsRelayLinkTransport() {
+		return p.State() == livekit.ParticipantInfo_ACTIVE
+	}
+	if p.TransportManager == nil {
+		return false
+	}
 	return p.TransportManager.HasSubscriberEverConnected() || p.TransportManager.HasPublisherEverConnected()
 }
 
@@ -3031,6 +3088,10 @@ func (p *ParticipantImpl) SupportsTransceiverReuse() bool {
 func (p *ParticipantImpl) SendDataPacket(kind livekit.DataPacket_Kind, encoded []byte) error {
 	if p.State() != livekit.ParticipantInfo_ACTIVE {
 		return ErrDataChannelUnavailable
+	}
+	if p.TransportManager == nil {
+		// RelayLink participants receive/send data via FlatBuffer link (later phase).
+		return nil
 	}
 
 	return p.TransportManager.SendDataPacket(kind, encoded)
