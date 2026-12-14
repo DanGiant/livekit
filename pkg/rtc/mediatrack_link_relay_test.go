@@ -34,6 +34,7 @@ import (
 	"github.com/livekit/livekit-server/pkg/rtc/relaylink"
 	"github.com/livekit/livekit-server/pkg/rtc/relaylink/fbs"
 	"github.com/livekit/livekit-server/pkg/sfu/buffer"
+	"github.com/livekit/livekit-server/pkg/sfu/mime"
 )
 
 // fakeMediaWriter stands in for a RelayLink: it records the MediaRtp payloads written to it
@@ -138,6 +139,27 @@ func TestMediaTrackRelayChannelsDescribePrimaryCodec(t *testing.T) {
 	require.Equal(t, uint16(2), ch.Channels)
 	require.Equal(t, "audio/opus", ch.MimeType)
 	require.Equal(t, track.HeaderExtensions(), ch.HeaderExtensions)
+}
+
+// A RED-only publisher has no separate Opus receiver. RelayChannels must still advertise Opus/111,
+// matching the packets RedPrimaryReceiver emits after unwrapping RED.
+func TestMediaTrackRelayChannelsMapsREDToOpus(t *testing.T) {
+	mt, _ := newRelayMediaTrack(t, audioRelayTrackInfo())
+	_, err := mt.AddRelayReceiver(redRelayTrack(4321))
+	require.NoError(t, err)
+	require.NotNil(t, mt.Receiver(mime.MimeTypeRED))
+
+	channels := mt.RelayChannels(func() uint32 { return 7 })
+	require.Len(t, channels, 1)
+
+	ch := channels[0]
+	require.Equal(t, uint32(7), ch.ChannelID)
+	require.Equal(t, uint32(4321), ch.SSRC)
+	require.Equal(t, "audio/opus", ch.MimeType)
+	require.Equal(t, uint8(relayOpusPayloadType), ch.PayloadType)
+	require.Equal(t, OpusCodecCapability.ClockRate, ch.ClockRate)
+	require.Equal(t, uint16(OpusCodecCapability.Channels), ch.Channels)
+	require.Equal(t, OpusCodecCapability.SDPFmtpLine, ch.Fmtp)
 }
 
 func TestMediaTrackRelayChannelsEmptyWithoutReceiver(t *testing.T) {

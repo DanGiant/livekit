@@ -539,8 +539,13 @@ func (t *MediaTrack) WriteRelayRTP(channelID uint32, raw []byte) error {
 	return err
 }
 
+// relayOpusPayloadType is the Opus PT LiveKit negotiates with Chrome / native clients.
+// RedPrimaryReceiver emits the unwrapped primary with this PT; the peer must advertise the same.
+const relayOpusPayloadType = 111
+
 // RelayChannels describes the TrackChannels that carry this track to a RelayLink peer, for TrackPublish.
-// The channel carries the primary codec of the track: for RED, that is the Opus stream inside it.
+// The channel carries the primary codec of the track: for RED, that is the Opus stream inside it
+// (source node unwraps RED; the peer may re-encode Opus→RED for local subscribers that support it).
 // alloc returns a new channel ID. It returns nil until the track has a receiver.
 func (t *MediaTrack) RelayChannels(alloc func() uint32) []relaylink.TrackChannelDTO {
 	t.lock.RLock()
@@ -552,21 +557,35 @@ func (t *MediaTrack) RelayChannels(alloc func() uint32) []relaylink.TrackChannel
 		return nil
 	}
 
-	codec := receiver.Codec()
+	mimeType, payloadType, clockRate, channels, fmtp := relayChannelCodec(receiver.Codec())
 	return []relaylink.TrackChannelDTO{{
 		ChannelID:        alloc(),
 		MediaConn:        0,
 		SSRC:             buff.GetMediaSSRC(),
-		MimeType:         codec.MimeType,
-		PayloadType:      uint8(codec.PayloadType),
-		ClockRate:        codec.ClockRate,
-		Channels:         codec.Channels,
-		Fmtp:             codec.SDPFmtpLine,
+		MimeType:         mimeType,
+		PayloadType:      payloadType,
+		ClockRate:        clockRate,
+		Channels:         channels,
+		Fmtp:             fmtp,
 		HeaderExtensions: receiver.HeaderExtensions(),
 	}}
 }
 
-// primaryRelayReceiver returns the receiver that carries the primary codec, skipping RED.
+// relayChannelCodec returns the codec fields advertised on a TrackChannel. RED is mapped to Opus
+// because AddLinkRelay attaches to GetPrimaryReceiverForRed and forwards unwrapped Opus RTP.
+func relayChannelCodec(codec webrtc.RTPCodecParameters) (mimeType string, payloadType uint8, clockRate uint32, channels uint16, fmtp string) {
+	if mime.NormalizeMimeType(codec.MimeType) == mime.MimeTypeRED {
+		return OpusCodecCapability.MimeType,
+			relayOpusPayloadType,
+			OpusCodecCapability.ClockRate,
+			OpusCodecCapability.Channels,
+			OpusCodecCapability.SDPFmtpLine
+	}
+	return codec.MimeType, uint8(codec.PayloadType), codec.ClockRate, codec.Channels, codec.SDPFmtpLine
+}
+
+// primaryRelayReceiver returns the receiver that carries the primary codec, skipping RED when a
+// non-RED receiver exists. If the only receiver is RED, it is returned and RelayChannels maps it to Opus.
 func primaryRelayReceiver(receivers []sfu.TrackReceiver) sfu.TrackReceiver {
 	for _, r := range receivers {
 		if r.Mime() != mime.MimeTypeRED {

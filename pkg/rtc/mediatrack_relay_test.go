@@ -62,6 +62,26 @@ func opusRelayTrack(ssrc uint32) *relaylink.RelayTrackRemote {
 	})
 }
 
+func redRelayTrack(ssrc uint32) *relaylink.RelayTrackRemote {
+	return relaylink.NewRelayTrackRemote(relaylink.RelayTrackRemoteParams{
+		TrackID:  "TR_relay_red",
+		StreamID: "stream",
+		Kind:     webrtc.RTPCodecTypeAudio,
+		Channel: relaylink.TrackChannelDTO{
+			ChannelID:   1,
+			SSRC:        ssrc,
+			MimeType:    mime.MimeTypeRED.String(),
+			PayloadType: 63,
+			ClockRate:   48000,
+			Channels:    2,
+			Fmtp:        "111/111",
+			HeaderExtensions: []webrtc.RTPHeaderExtensionParameter{
+				{URI: "urn:ietf:params:rtp-hdrext:ssrc-audio-level", ID: 1},
+			},
+		},
+	})
+}
+
 func TestMediaTrackAddRelayReceiverBindsBuffer(t *testing.T) {
 	mt, factory := newRelayMediaTrack(t, &livekit.TrackInfo{
 		Sid:  "TR_relay",
