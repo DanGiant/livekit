@@ -494,6 +494,9 @@ func (t *MediaTrack) AddRelayReceiver(track *relaylink.RelayTrackRemote) (bool, 
 
 	receiver, ok := wr.(*sfu.WebRTCReceiver)
 	if !ok {
+		if !existing {
+			buff.Close()
+		}
 		return newCodec, errRelayReceiverUnavailable
 	}
 	if err := receiver.AddUpTrack(track, buff); err != nil {
@@ -636,6 +639,21 @@ func (t *MediaTrack) Close(isExpectedToResume bool) {
 	}
 	t.MediaTrackReceiver.ClearAllReceivers(isExpectedToResume)
 	t.MediaTrackReceiver.Close(isExpectedToResume)
+	t.closeRelayBuffers()
+}
+
+// closeRelayBuffers closes the Buffers that carry RelayLink channels. A relayed track has no webrtc.TrackRemote,
+// so nothing else ends its forwardRTP loop: closing the Buffer ends that loop, which stops the connection stats
+// and stream trackers, and the Buffer removes itself from the factory.
+func (t *MediaTrack) closeRelayBuffers() {
+	t.lock.Lock()
+	buffers := t.relayBuffers
+	t.relayBuffers = nil
+	t.lock.Unlock()
+
+	for _, buff := range buffers {
+		_ = buff.Close()
+	}
 }
 
 func (t *MediaTrack) SetMuted(muted bool) {

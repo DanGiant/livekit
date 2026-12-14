@@ -17,6 +17,7 @@ package rtc
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"sync"
 	"testing"
@@ -165,6 +166,26 @@ func TestMediaTrackRelayChannelsMapsREDToOpus(t *testing.T) {
 func TestMediaTrackRelayChannelsEmptyWithoutReceiver(t *testing.T) {
 	mt, _ := newRelayMediaTrack(t, audioRelayTrackInfo())
 	require.Nil(t, mt.RelayChannels(func() uint32 { return 1 }))
+}
+
+// Closing the track ends its relayed stream. A relayed track has no webrtc.TrackRemote, so the Buffer must be
+// closed here: that ends the receiver loop, and the Buffer removes itself from the factory.
+func TestMediaTrackCloseClosesRelayBuffers(t *testing.T) {
+	mt, factory := newRelayMediaTrack(t, audioRelayTrackInfo())
+	_, err := mt.AddRelayReceiver(opusRelayTrack(4321))
+	require.NoError(t, err)
+
+	buff := factory.GetBuffer(4321)
+	require.NotNil(t, buff)
+	_, err = buff.Write(relayRTPPacket(4321, 1))
+	require.NoError(t, err)
+
+	mt.Close(false)
+
+	require.Nil(t, factory.GetBuffer(4321))
+	_, err = buff.Write(relayRTPPacket(4321, 2))
+	require.ErrorIs(t, err, io.EOF)
+	require.ErrorIs(t, mt.WriteRelayRTP(1, relayRTPPacket(4321, 3)), errUnknownRelayChannel)
 }
 
 func TestMediaTrackWriteRelayRTPUnknownChannel(t *testing.T) {
