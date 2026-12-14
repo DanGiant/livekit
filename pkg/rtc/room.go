@@ -431,12 +431,12 @@ func (r *Room) GetParticipants() []types.LocalParticipant {
 func (r *Room) GetLocalParticipants() []types.LocalParticipant {
 	//return r.GetParticipants()
 
+	// iterate under the lock: r.participants is mutated by Join/RemoveParticipant
 	r.lock.RLock()
-	participants := r.participants
-	r.lock.RUnlock()
+	defer r.lock.RUnlock()
 
-	localParticipants := make([]types.LocalParticipant, 0, len(participants))
-	for _, p := range participants {
+	localParticipants := make([]types.LocalParticipant, 0, len(r.participants))
+	for _, p := range r.participants {
 		if !p.IsRemoteRelay() {
 			localParticipants = append(localParticipants, p)
 		}
