@@ -17,7 +17,6 @@ package service
 import (
 	"context"
 	"fmt"
-	"github.com/livekit/livekit-server/pkg/rtc/relay"
 	"os"
 	"sync"
 	"time"
@@ -827,107 +826,6 @@ func (r *RoomManager) StartRelayInSession(
 
 	go r.rtcSessionWorker(room, participant, requestSource)
 	return nil
-}
-
-func (m *RoomManager) CreateRelayParticipantToNode(participantID livekit.ParticipantID, toNode livekit.NodeID, roomName livekit.RoomName) (*relay.RelayParticipant, error) {
-	m.lock.RLock()
-	room, ok := m.rooms[roomName]
-	if !ok {
-		return nil, relay.ErrNoRemoteRoom
-	}
-	participants := room.GetLocalParticipants()
-	m.lock.RUnlock()
-
-	var participant types.LocalParticipant
-	for _, p := range participants {
-		if p.ID() == participantID {
-			participant = p
-			break
-		}
-	}
-
-	// check existance of the relay
-	p, ok := participant.(*rtc.ParticipantImpl)
-	if !ok {
-		return nil, relay.ErrParticipantNotReadyForRelay
-	}
-
-	// check should relay
-	if p.IsRemoteRelay() || !p.CanPublish() {
-		return nil, relay.ErrParticipantIsNotPublisher
-	}
-
-	sid := participant.ID()
-	name := participant.Name()
-
-	logger.Infow("Trying to create relay signal",
-		"RemoteNode", string(toNode), "Room", roomName,
-		"pID", string(sid), "Participant", string(name))
-
-	//clientInfo := *participant.GetClientInfo()
-	//clientInfo.Sdk = livekit.ClientInfo_GO
-	clientInfo := livekit.ClientInfo{
-		Sdk:         livekit.ClientInfo_GO,
-		Protocol:    6,
-		Browser:     "",
-		DeviceModel: "",
-	}
-
-	grants := participant.ClaimGrants().Clone()
-	if grants != nil && grants.Video != nil && grants.Video.CanPublish != nil {
-		isPublisher := *grants.Video.CanPublish
-		if !isPublisher {
-			return nil, relay.ErrParticipantIsNotPublisher
-		}
-	}
-
-	grants.Video.RoomJoin = true
-	grants.Video.Room = string(roomName)
-	valFalse := false
-	grants.Video.CanSubscribe = &valFalse
-
-	pri := routing.ParticipantRelayInit{
-		RoomName:       roomName,
-		FromNode:       m.currentNode.NodeID(),
-		ToNode:         toNode,
-		ID:             sid,
-		Identity:       participant.Identity(),
-		Name:           participant.Name(),
-		Client:         &clientInfo,
-		Grants:         grants,
-		Region:         "",
-		Reconnect:      false,
-		AutoSubscribe:  false,
-		AdaptiveStream: false,
-		DisableICELite: true,
-	}
-	_, reqSink, resSource, err := (*m.relaySignalClient).StartParticipantRelaySignal(context.Background(), roomName, toNode, pri)
-	if err != nil {
-		logger.Errorw("start relay signal client failed", err,
-			"ToNode", string(toNode), "Room", roomName,
-			"pID", string(sid), "Participant", string(name))
-		return nil, err
-	}
-
-	logger.Infow("start relay signal client success",
-		"ToNode", string(toNode), "Room", roomName,
-		"pID", string(sid), "Participant", string(name))
-
-	signalClient := relay.NewRelaySignalClient(relay.RelaySignalClientParams{
-		Logger:    logger.GetLogger(),
-		ReqSink:   reqSink,
-		ResSource: resSource,
-	})
-
-	relayParticipant := relay.NewRelayParticipant(relay.RelayParticipantParams{
-		Logger:        logger.GetLogger(),
-		Configuration: m.rtcConfig.Configuration,
-		RoomName:      roomName,
-		NodeID:        toNode,
-		SignalClient:  signalClient,
-	})
-
-	return relayParticipant, nil
 }
 
 func (r *RoomManager) GetRoomByName(ctx context.Context, roomName livekit.RoomName) (*rtc.Room, error) {

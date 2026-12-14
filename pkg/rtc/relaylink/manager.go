@@ -36,6 +36,7 @@ var (
 	ErrListenDisabled  = errors.New("relaylink: tcp.listen is empty")
 	ErrDialAddrEmpty   = errors.New("relaylink: dial address is empty")
 	ErrLinkNotComplete = errors.New("relaylink: dialed link incomplete")
+	ErrNoReadyLink     = errors.New("relaylink: no ready link to remote node")
 )
 
 const (
@@ -80,6 +81,7 @@ type Manager struct {
 
 	ln     net.Listener
 	closed atomic.Bool
+	seq    atomic.Uint64
 	wg     sync.WaitGroup
 }
 
@@ -237,6 +239,20 @@ func (m *Manager) Stop() {
 		_ = link.Close()
 	}
 	m.wg.Wait()
+}
+
+// Send writes an application envelope on the ready control link to remoteNodeID.
+// The sequence number is assigned here, so callers do not need to track it.
+func (m *Manager) Send(remoteNodeID livekit.NodeID, env *fbs.RelayEnvelopeT) error {
+	if env == nil {
+		return ErrNilEnvelope
+	}
+	link := m.Get(remoteNodeID)
+	if link == nil || !link.IsReady() {
+		return ErrNoReadyLink
+	}
+	env.Seq = m.seq.Inc()
+	return link.WriteControl(env)
 }
 
 // Get returns an existing Link for remoteNodeID, or nil.

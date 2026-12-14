@@ -2,6 +2,8 @@ package rtc
 
 import (
 	"github.com/livekit/livekit-server/pkg/rtc/relay"
+	"github.com/livekit/livekit-server/pkg/rtc/relaylink"
+	"github.com/livekit/livekit-server/pkg/rtc/relaylink/fbs"
 	"github.com/livekit/livekit-server/pkg/rtc/types"
 	"github.com/livekit/protocol/livekit"
 	"github.com/livekit/protocol/logger"
@@ -17,7 +19,9 @@ var (
 // --------------------------------------------------------------------------------------
 
 type RemoteRoomManager interface {
-	CreateRelayParticipantToNode(participantID livekit.ParticipantID, remoteNode livekit.NodeID, roomName livekit.RoomName) (*relay.RelayParticipant, error)
+	// SendRelayEnvelope delivers a room-scoped FlatBuffer envelope to remoteNode over its RelayLink.
+	// It fails while the link is not ready, and the reconcile loop retries.
+	SendRelayEnvelope(remoteNode livekit.NodeID, env *fbs.RelayEnvelopeT) error
 }
 
 // --------------------------------------------------------------------------------------
@@ -44,8 +48,6 @@ type RemoteRoom struct {
 	closeCh              chan struct{}
 	doneCh               chan struct{}
 
-	relayParticipants map[livekit.ParticipantID]*relay.RelayParticipant
-
 	onParticipantStateChange func(p types.LocalParticipant, state livekit.ParticipantInfo_State)
 	onClose                  []func()
 }
@@ -62,7 +64,6 @@ func NewRemoteRoom(params RemoteRoomParams) *RemoteRoom {
 		reconcileCh:          make(chan livekit.ParticipantID, 50),
 		closeCh:              make(chan struct{}),
 		doneCh:               make(chan struct{}),
-		relayParticipants:    make(map[livekit.ParticipantID]*relay.RelayParticipant),
 		onClose:              make([]func(), 0),
 	}
 
@@ -85,17 +86,6 @@ func (m *RemoteRoom) SetRelayAddr(addr string) {
 	defer m.lock.Unlock()
 	if addr != "" {
 		m.relayAddr = addr
-	}
-}
-
-func (m *RemoteRoom) GetRelayParticipant(participantID livekit.ParticipantID) *relay.RelayParticipant {
-	m.lock.RLock()
-	defer m.lock.RUnlock()
-	relaying, ok := m.participantRelayings[participantID]
-	if !ok {
-		return nil
-	} else {
-		return relaying.relayParticipant
 	}
 }
 
@@ -304,90 +294,50 @@ func (m *RemoteRoom) reconcileParticipantRelaying(r *participantRelaying) {
 			return
 		}
 
-		rp, err := m.roomManager.CreateRelayParticipantToNode(r.participantID, m.remoteNodeID, m.room.Name())
+		env, err := m.participantJoinEnvelope(r.participant)
+		if err == nil {
+			err = m.roomManager.SendRelayEnvelope(m.remoteNodeID, env)
+		}
 		if err != nil {
-			m.logger.Errorw("create relay participant failed", err, "ParticipantID", r.participantID,
-				"remoteNodeID", m.remoteNodeID, "RoomName", m.room.Name())
+			// link not ready yet or encode failed: fall back to IDLE, the reconcile loop retries
+			m.logger.Debugw("send participant join failed, will retry", "err", err,
+				"ParticipantID", r.participantID, "remoteNodeID", m.remoteNodeID, "RoomName", m.room.Name())
 
 			r.lock.Lock()
-			r.relayParticipant = nil
 			r.state = RelayingStatus_IDLE
 			r.lock.Unlock()
 			return
 		}
 
-		rp.AddOnClose(func() {
-			r.lock.Lock()
-			r.relayParticipant = nil
-			r.state = RelayingStatus_IDLE
-			r.lock.Unlock()
-		})
-
 		r.lock.Lock()
-		r.relayParticipant = rp
+		r.relayed = true
 		r.state = RelayingStatus_ACTIVE
 		r.lock.Unlock()
-
-		m.lock.Lock()
-		m.relayParticipants[pid] = rp
-		m.lock.Unlock()
-
-		if r.isDesired() {
-			go func() {
-				// add to RelayManager
-				err = r.participant.AddRelayParticipantToNode(m.remoteNodeID, rp)
-				if err != nil {
-					m.logger.Errorw("add relay participant to relay manager failed", err, "ParticipantID", r.participantID,
-						"remoteNodeID", m.remoteNodeID, "RoomName", m.room.Name())
-
-					// TODO: should add code to recover participant relay when failed
-				}
-
-				err := rp.Start()
-				if err != nil {
-					m.logger.Errorw("start relay participant failed", err, "ParticipantID", r.participantID,
-						"remoteNodeID", m.remoteNodeID, "RoomName", m.room.Name())
-				}
-			}()
-		}
 		return
 	}
 
 	if r.needsEndRelay() {
 		r.lock.Lock()
-		participant := r.participant
-		rp := r.relayParticipant
 		r.state = RelayingStatus_ENDING
 		r.lock.Unlock()
 
 		go func() {
-			_, err := participant.RemoveRelayParticipantFromNode(m.remoteNodeID)
-			if err != nil {
-				m.logger.Errorw("remove participant from relay manager failed!", err,
-					"ParticipantID", r.participantID,
-					"remoteNodeID", m.remoteNodeID, "RoomName", m.room.Name())
+			env := relaylink.EncodeParticipantLeave(0, relaylink.ParticipantLeaveDTO{
+				RoomID:         relaylink.RoomID(string(m.room.Name())),
+				ParticipantSID: r.participantID,
+				Reason:         livekit.DisconnectReason_UNKNOWN_REASON,
+			})
+			if err := m.roomManager.SendRelayEnvelope(m.remoteNodeID, env); err != nil {
+				// best effort: a lost leave leaves a stale RelayIn on the peer until link-close cleanup (plan step 14)
+				m.logger.Warnw("send participant leave failed", err,
+					"ParticipantID", r.participantID, "remoteNodeID", m.remoteNodeID, "RoomName", m.room.Name())
 			}
 
-			m.logger.Infow("closing relay participant", "destNodeID", rp.DestNodeID(),
-				"Name", rp.Name())
-
-			if !rp.IsClosed() {
-				rp.AddOnClose(func() {
-					r.lock.Lock()
-					r.participant = nil
-					r.relayParticipant = nil
-					r.state = RelayingStatus_IDLE
-					r.lock.Unlock()
-				})
-
-				rp.Close()
-			} else {
-				r.lock.Lock()
-				r.participant = nil
-				r.relayParticipant = nil
-				r.state = RelayingStatus_IDLE
-				r.lock.Unlock()
-			}
+			r.lock.Lock()
+			r.participant = nil
+			r.relayed = false
+			r.state = RelayingStatus_IDLE
+			r.lock.Unlock()
 		}()
 		return
 	}
@@ -401,18 +351,12 @@ func (m *RemoteRoom) reconcileParticipantRelaying(r *participantRelaying) {
 	m.lock.Unlock()
 }
 
-func (m *RemoteRoom) GetRelayParticipants() []*relay.RelayParticipant {
-	m.lock.RLock()
-	defer m.lock.RUnlock()
-
-	relayParticipants := make([]*relay.RelayParticipant, 0, len(m.participantRelayings))
-	for _, relaying := range m.participantRelayings {
-		rp := relaying.getRelayParticipant()
-		if rp != nil {
-			relayParticipants = append(relayParticipants, rp)
-		}
-	}
-	return relayParticipants
+// participantJoinEnvelope builds the FlatBuffer ParticipantJoin that announces a local participant to the peer.
+func (m *RemoteRoom) participantJoinEnvelope(p types.LocalParticipant) (*fbs.RelayEnvelopeT, error) {
+	return relaylink.EncodeParticipantJoin(0, relaylink.ParticipantJoinDTO{
+		RoomID:      relaylink.RoomID(string(m.room.Name())),
+		Participant: p.ToProto(),
+	})
 }
 
 // --------------------------------------------------------------------------------------
@@ -437,9 +381,10 @@ type participantRelaying struct {
 	removedNotifier types.ChangeNotifier
 	numAttempts     atomic.Int32
 
-	participant      types.LocalParticipant
-	relayParticipant *relay.RelayParticipant
-	state            RelayingStatus
+	participant types.LocalParticipant
+	// relayed is true once ParticipantJoin was accepted by the link and no ParticipantLeave was sent yet
+	relayed bool
+	state   RelayingStatus
 
 	relayStartedAt atomic.Pointer[time.Time]
 	relayAt        atomic.Pointer[time.Time]
@@ -488,26 +433,6 @@ func (r *participantRelaying) isDesired() bool {
 	r.lock.RLock()
 	defer r.lock.RUnlock()
 	return r.desired
-}
-
-func (r *participantRelaying) setRelayParticipant(rp *relay.RelayParticipant) {
-	r.lock.Lock()
-	oldRelayParticipant := r.relayParticipant
-	r.relayParticipant = rp
-	r.lock.Unlock()
-
-	if oldRelayParticipant != nil && !oldRelayParticipant.IsClosed() {
-		r.logger.Infow("closing relay participant", "destNodeID", rp.DestNodeID(),
-			"Name", rp.Name())
-
-		go oldRelayParticipant.Close()
-	}
-}
-
-func (r *participantRelaying) getRelayParticipant() *relay.RelayParticipant {
-	r.lock.RLock()
-	defer r.lock.RUnlock()
-	return r.relayParticipant
 }
 
 func (r *participantRelaying) setState(newState RelayingStatus) {
@@ -565,17 +490,17 @@ func (r *participantRelaying) setRemovedNotifierLocked(notifier types.ChangeNoti
 func (r *participantRelaying) needsBeginRelay() bool {
 	r.lock.RLock()
 	defer r.lock.RUnlock()
-	return r.desired && r.relayParticipant == nil && r.state == RelayingStatus_IDLE
+	return r.desired && !r.relayed && r.state == RelayingStatus_IDLE
 }
 
 func (r *participantRelaying) needsEndRelay() bool {
 	r.lock.RLock()
 	defer r.lock.RUnlock()
-	return !r.desired && r.relayParticipant != nil && r.state == RelayingStatus_ACTIVE
+	return !r.desired && r.relayed && r.state == RelayingStatus_ACTIVE
 }
 
 func (r *participantRelaying) needsCleanup() bool {
 	r.lock.RLock()
 	defer r.lock.RUnlock()
-	return !r.desired && r.relayParticipant == nil // && r.state == RelayingStatus_IDLE
+	return !r.desired && !r.relayed // && r.state == RelayingStatus_IDLE
 }

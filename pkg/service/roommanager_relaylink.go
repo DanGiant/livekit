@@ -27,6 +27,7 @@ import (
 	"github.com/livekit/livekit-server/pkg/routing"
 	"github.com/livekit/livekit-server/pkg/rtc"
 	"github.com/livekit/livekit-server/pkg/rtc/relaylink"
+	"github.com/livekit/livekit-server/pkg/rtc/relaylink/fbs"
 	"github.com/livekit/livekit-server/pkg/rtc/types"
 )
 
@@ -115,6 +116,88 @@ func (r *RoomManager) joinRelayLinkParticipant(room *rtc.Room, info *livekit.Par
 
 	participant.ActivateRelayLink()
 	return nil
+}
+
+// SendRelayEnvelope implements rtc.RemoteRoomManager. It fails while the RelayLink to remoteNode is not ready.
+func (r *RoomManager) SendRelayEnvelope(remoteNode livekit.NodeID, env *fbs.RelayEnvelopeT) error {
+	if r.relayLinkManager == nil {
+		return relaylink.ErrNoReadyLink
+	}
+	return r.relayLinkManager.Send(remoteNode, env)
+}
+
+// onRelayEnvelope handles room-scoped application envelopes received over a RelayLink.
+func (r *RoomManager) onRelayEnvelope(_ *relaylink.Link, env *fbs.RelayEnvelopeT) {
+	if r == nil {
+		return
+	}
+	ctx := context.Background()
+	switch env.Body.Type {
+	case fbs.EnvelopeBodyParticipantJoin:
+		dto, err := relaylink.DecodeParticipantJoin(env)
+		if err != nil {
+			logger.Warnw("relay: bad ParticipantJoin", err)
+			return
+		}
+		roomName, ok := r.roomNameForRelayID(env.RoomId)
+		if !ok {
+			logger.Debugw("relay: ParticipantJoin for unknown room", "roomID", env.RoomId)
+			return
+		}
+		if err := r.StartRelayLinkParticipant(ctx, roomName, dto); err != nil {
+			logger.Warnw("relay: start RelayIn participant failed", err, "room", roomName)
+		}
+
+	case fbs.EnvelopeBodyParticipantLeave:
+		dto, err := relaylink.DecodeParticipantLeave(env)
+		if err != nil {
+			logger.Warnw("relay: bad ParticipantLeave", err)
+			return
+		}
+		roomName, ok := r.roomNameForRelayID(env.RoomId)
+		if !ok {
+			logger.Debugw("relay: ParticipantLeave for unknown room", "roomID", env.RoomId)
+			return
+		}
+		if err := r.endRelayLinkParticipant(ctx, roomName, dto); err != nil {
+			logger.Warnw("relay: end RelayIn participant failed", err, "room", roomName)
+		}
+
+	default:
+		// other room-state bodies are handled by later phases
+	}
+}
+
+// endRelayLinkParticipant removes the RelayIn participant announced by the peer's ParticipantLeave.
+// It never removes a local participant.
+func (r *RoomManager) endRelayLinkParticipant(ctx context.Context, roomName livekit.RoomName, dto relaylink.ParticipantLeaveDTO) error {
+	room, err := r.GetRoomByName(ctx, roomName)
+	if err != nil {
+		return err
+	}
+	defer room.Release()
+
+	p := room.GetParticipantByID(dto.ParticipantSID)
+	if p == nil {
+		return nil
+	}
+	if !p.IsRemoteRelay() {
+		return ErrRelayLinkLocalIdentity
+	}
+	room.RemoveParticipant(p.Identity(), p.ID(), types.ParticipantCloseReasonNone)
+	return nil
+}
+
+// roomNameForRelayID finds the local room whose link-level ID matches id.
+func (r *RoomManager) roomNameForRelayID(id uint32) (livekit.RoomName, bool) {
+	r.lock.RLock()
+	defer r.lock.RUnlock()
+	for name := range r.rooms {
+		if relaylink.RoomID(string(name)) == id {
+			return name, true
+		}
+	}
+	return "", false
 }
 
 // relayLinkGrants rebuilds the grants a RelayIn participant needs from the origin node's ParticipantInfo.
