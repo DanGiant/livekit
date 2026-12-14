@@ -162,6 +162,62 @@ func TestManager_LargerNodeCannotDial(t *testing.T) {
 	require.ErrorIs(t, err, ErrShouldNotDial)
 }
 
+func TestManager_EnsureLink_DialAndReuse(t *testing.T) {
+	smallID := livekit.NodeID("ND_ens_a")
+	largeID := livekit.NodeID("ND_ens_z")
+	keys := testKeys()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	listenAddr := ln.Addr().String()
+	require.NoError(t, ln.Close())
+
+	acceptor, err := NewManager(ManagerParams{
+		LocalNodeID: largeID,
+		Config: config.RelayTCPConfig{
+			Listen:           listenAddr,
+			VideoConnections: 1,
+		},
+		Keys: keys,
+	})
+	require.NoError(t, err)
+	require.NoError(t, acceptor.Start())
+	defer acceptor.Stop()
+
+	dialer, err := NewManager(ManagerParams{
+		LocalNodeID: smallID,
+		Config:      config.RelayTCPConfig{VideoConnections: 1},
+		Keys:        keys,
+	})
+	require.NoError(t, err)
+	defer dialer.Stop()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Larger node waits for inbound; returns nil until peer dials.
+	pending, err := acceptor.EnsureLink(ctx, smallID, "127.0.0.1:1")
+	require.NoError(t, err)
+	require.Nil(t, pending)
+
+	link, err := dialer.EnsureLink(ctx, largeID, listenAddr)
+	require.NoError(t, err)
+	require.True(t, link.IsReady())
+
+	link2, err := dialer.EnsureLink(ctx, largeID, listenAddr)
+	require.NoError(t, err)
+	require.Same(t, link, link2)
+
+	require.Eventually(t, func() bool {
+		peer := acceptor.Get(smallID)
+		return peer != nil && peer.IsReady()
+	}, 2*time.Second, 20*time.Millisecond)
+
+	ready, err := acceptor.EnsureLink(ctx, smallID, listenAddr)
+	require.NoError(t, err)
+	require.True(t, ready.IsReady())
+}
+
 func TestManager_RejectsBadAuthToken(t *testing.T) {
 	smallID := livekit.NodeID("ND_auth_a")
 	largeID := livekit.NodeID("ND_auth_z")

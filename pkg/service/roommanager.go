@@ -43,6 +43,7 @@ import (
 	"github.com/livekit/livekit-server/pkg/config"
 	"github.com/livekit/livekit-server/pkg/routing"
 	"github.com/livekit/livekit-server/pkg/rtc"
+	"github.com/livekit/livekit-server/pkg/rtc/relaylink"
 	"github.com/livekit/livekit-server/pkg/rtc/types"
 	"github.com/livekit/livekit-server/pkg/telemetry"
 	"github.com/livekit/livekit-server/pkg/telemetry/prometheus"
@@ -83,6 +84,7 @@ type RoomManager struct {
 	turnAuthHandler   *TURNAuthHandler
 	bus               psrpc.MessageBus
 	relaySignalClient *CloudRelaySignalClient
+	relayLinkManager  *relaylink.Manager
 
 	rooms map[livekit.RoomName]*rtc.Room
 
@@ -1061,6 +1063,7 @@ func (r *RoomManager) getOrCreateRoom(ctx context.Context, createRoom *livekit.C
 							RelayAddr:    node.RelayAddr,
 						})
 						newRoom.AddRemoteRoom(remoteRoom)
+						r.ensureRelayLinkAsync(node.NodeID, node.RelayAddr, roomName)
 
 						participants := newRoom.GetLocalParticipants()
 
@@ -1126,6 +1129,8 @@ func (r *RoomManager) AddRemoteNodeToRoom(ctx context.Context, roomName livekit.
 		remoteRoom.SetRelayAddr(relayAddr)
 	}
 
+	r.ensureRelayLinkAsync(fromNode, relayAddr, roomName)
+
 	if remoteRoom != nil {
 		participants := room.GetLocalParticipants()
 
@@ -1145,6 +1150,46 @@ func (r *RoomManager) AddRemoteNodeToRoom(ctx context.Context, roomName livekit.
 			}
 		}
 	}
+}
+
+// ensureRelayLinkAsync opens or reuses the TCP FlatBuffer RelayLink for remoteNode.
+// Snapshot exchange is deferred to a later phase; this only establishes the link.
+func (r *RoomManager) ensureRelayLinkAsync(remoteNode livekit.NodeID, relayAddr string, roomName livekit.RoomName) {
+	if r.relayLinkManager == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+
+		shouldDial := relaylink.ShouldDial(r.currentNode.NodeID(), remoteNode)
+		link, err := r.relayLinkManager.EnsureLink(ctx, remoteNode, relayAddr)
+		if err != nil {
+			logger.Warnw("relay EnsureLink failed", err,
+				"room", roomName,
+				"remoteNode", remoteNode,
+				"relayAddr", relayAddr,
+				"shouldDial", shouldDial,
+			)
+			return
+		}
+		if link != nil && link.IsReady() {
+			logger.Infow("relay link ready after RoomOnline",
+				"room", roomName,
+				"remoteNode", remoteNode,
+				"relayAddr", relayAddr,
+				"epoch", link.Epoch(),
+				"shouldDial", shouldDial,
+			)
+			return
+		}
+		logger.Infow("relay link pending inbound dial after RoomOnline",
+			"room", roomName,
+			"remoteNode", remoteNode,
+			"relayAddr", relayAddr,
+			"shouldDial", shouldDial,
+		)
+	}()
 }
 
 func (r *RoomManager) RemoveRemoteNodeFromRoom(ctx context.Context, roomName livekit.RoomName, fromNode livekit.NodeID) {

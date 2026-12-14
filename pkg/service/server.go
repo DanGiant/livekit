@@ -212,6 +212,7 @@ func (s *LivekitServer) Start() error {
 		}
 
 		s.roomManager.relaySignalClient = s.relayService.signalClient
+		s.roomManager.relayLinkManager = s.relayService.LinkManager()
 	}
 
 	if err := s.ioService.Start(); err != nil {

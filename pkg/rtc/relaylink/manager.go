@@ -254,6 +254,41 @@ func (m *Manager) GetOrDial(ctx context.Context, remoteNodeID livekit.NodeID, ad
 	return m.Dial(ctx, remoteNodeID, addr)
 }
 
+// EnsureLink returns a ready Link to remoteNodeID when possible.
+// The lexicographically smaller nodeID dials addr; the larger side only waits for inbound.
+// If a ready Link already exists it is reused. RoomSnapshot is not sent here (later phase).
+func (m *Manager) EnsureLink(ctx context.Context, remoteNodeID livekit.NodeID, addr string) (*Link, error) {
+	if m.closed.Load() {
+		return nil, ErrManagerClosed
+	}
+	if remoteNodeID == "" || remoteNodeID == m.localNodeID {
+		return nil, errors.New("relaylink: invalid remote node id")
+	}
+
+	if link := m.Get(remoteNodeID); link != nil && link.IsReady() {
+		return link, nil
+	}
+
+	if !ShouldDial(m.localNodeID, remoteNodeID) {
+		// Peer (smaller nodeID) is responsible for dialing us.
+		if addr != "" {
+			m.mu.Lock()
+			m.targets[remoteNodeID] = addr
+			m.mu.Unlock()
+		}
+		link := m.Get(remoteNodeID)
+		if link != nil && link.IsReady() {
+			return link, nil
+		}
+		return link, nil
+	}
+
+	if addr == "" {
+		return nil, ErrDialAddrEmpty
+	}
+	return m.GetOrDial(ctx, remoteNodeID, addr)
+}
+
 // Dial opens 1 control + mediaCount media connections, then completes LinkHello.
 // Only the lexicographically smaller nodeID may dial.
 func (m *Manager) Dial(ctx context.Context, remoteNodeID livekit.NodeID, addr string) (*Link, error) {
