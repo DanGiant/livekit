@@ -51,13 +51,15 @@ func (s *CloudRelayService) RoomOffline(ctx context.Context, req *rpc.RoomOfflin
 
 	err := s.sessionHandler.HandleRoomOffline(ctx, livekit.RoomName(req.RoomName), livekit.NodeID(req.NodeId))
 	if err != nil {
-		return &rpc.RoomOfflineResponse{
-			RoomName: req.RoomName,
-			NodeId:   string(s.nodeID),
-		}, nil
-	} else {
+		logger.Errorw("handle RoomOffline request failed", err,
+			"RoomName", req.RoomName, "RemoteNodeID", req.NodeId)
 		return nil, err
 	}
+
+	return &rpc.RoomOfflineResponse{
+		RoomName: req.RoomName,
+		NodeId:   string(s.nodeID),
+	}, nil
 }
 
 func (s *CloudRelayService) RoomSignalRelay(stream psrpc.ServerStream[*rpc.RoomSignalRelayResponse, *rpc.RoomSignalRelayRequest]) error {

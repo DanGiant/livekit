@@ -32,6 +32,7 @@ import (
 	"github.com/livekit/livekit-server/pkg/clientconfiguration"
 	"github.com/livekit/livekit-server/pkg/config"
 	"github.com/livekit/livekit-server/pkg/routing"
+	"github.com/livekit/livekit-server/pkg/rpc"
 	"github.com/livekit/livekit-server/pkg/rtc"
 	"github.com/livekit/livekit-server/pkg/rtc/relaylink"
 	"github.com/livekit/livekit-server/pkg/rtc/relaylink/fbs"
@@ -153,7 +154,8 @@ func newRelayTestNode(t *testing.T, identity livekit.ParticipantIdentity) *relay
 			seen.record(env)
 			rm.onRelayEnvelope(link, env)
 		},
-		OnReady: rm.onRelayLinkReady,
+		OnReady:  rm.onRelayLinkReady,
+		OnClosed: rm.onRelayLinkClosed,
 	})
 	require.NoError(t, err)
 	require.NoError(t, linkManager.Start())
@@ -208,4 +210,95 @@ func TestRelayLinkRoomSnapshot_TwoNodesSeeEachOther(t *testing.T) {
 
 	require.Equal(t, 2, b.room.GetParticipantCount())
 	require.Same(t, relayOnB, b.room.GetParticipantByID(a.local.ID()))
+}
+
+// connectRelayTestNodes shares the test room between a and b and waits until each side holds the other's participant.
+func connectRelayTestNodes(t *testing.T, a, b *relayTestNode) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	a.rm.AddRemoteNodeToRoom(ctx, relayIntegrationRoomName, b.node.NodeID(), b.addr)
+	b.rm.AddRemoteNodeToRoom(ctx, relayIntegrationRoomName, a.node.NodeID(), a.addr)
+
+	require.Eventually(t, func() bool {
+		return b.room.GetParticipantByID(a.local.ID()) != nil && a.room.GetParticipantByID(b.local.ID()) != nil
+	}, 10*time.Second, 20*time.Millisecond)
+}
+
+// Closing a room sends a ParticipantLeave for its participants and releases the link to the peer,
+// since no room is shared with it anymore.
+func TestRelayLinkRoomClose_LeavesPeerAndReleasesLink(t *testing.T) {
+	a := newRelayTestNode(t, "alice")
+	b := newRelayTestNode(t, "bob")
+	connectRelayTestNodes(t, a, b)
+
+	a.room.Close(types.ParticipantCloseReasonRoomClosed)
+
+	require.Eventually(t, func() bool {
+		return b.room.GetParticipantByID(a.local.ID()) == nil
+	}, 10*time.Second, 20*time.Millisecond)
+	require.Equal(t, 1, b.room.GetParticipantCount())
+	require.Nil(t, a.rm.relayLinkManager.Get(b.node.NodeID()))
+}
+
+// RoomOffline from a node removes only the RelayIns that node originated, and the remote room to it.
+// The RelayIn from another node stays, and the link to that node stays up.
+func TestRelayLinkRoomOffline_DropsOnlyOriginRelayIns(t *testing.T) {
+	a := newRelayTestNode(t, "alice")
+	b := newRelayTestNode(t, "bob")
+	c := newRelayTestNode(t, "carol")
+	connectRelayTestNodes(t, a, b)
+	connectRelayTestNodes(t, c, b)
+
+	// b reaches the RoomOffline handler the same way the NATS request does
+	svc := &CloudRelayService{
+		nodeID:         b.node.NodeID(),
+		sessionHandler: &defaultRelaySessionHandler{roomManager: b.rm},
+	}
+	resp, err := svc.RoomOffline(context.Background(), &rpc.RoomOfflineRequest{
+		RoomName: string(relayIntegrationRoomName),
+		NodeId:   string(a.node.NodeID()),
+	})
+	require.NoError(t, err)
+	require.Equal(t, string(b.node.NodeID()), resp.NodeId)
+
+	require.Nil(t, b.room.GetParticipantByID(a.local.ID()))
+	require.NotNil(t, b.room.GetParticipantByID(c.local.ID()))
+	_, err = b.room.GetRemoteRoom(a.node.NodeID())
+	require.Error(t, err)
+	_, err = b.room.GetRemoteRoom(c.node.NodeID())
+	require.NoError(t, err)
+
+	require.Nil(t, b.rm.relayLinkManager.Get(a.node.NodeID()))
+	link := b.rm.relayLinkManager.Get(c.node.NodeID())
+	require.NotNil(t, link)
+	require.True(t, link.IsReady())
+}
+
+// A lost link keeps the peer's RelayIns for the grace period only. Once the link is back,
+// the RoomSnapshot restores them.
+func TestRelayLinkLoss_DropsRelayInsAfterGraceAndRestoresOnReconnect(t *testing.T) {
+	a := newRelayTestNode(t, "alice")
+	b := newRelayTestNode(t, "bob")
+	a.rm.relayLinkGrace = 50 * time.Millisecond
+	b.rm.relayLinkGrace = 50 * time.Millisecond
+	connectRelayTestNodes(t, a, b)
+
+	// the link drops without RoomOffline or ParticipantLeave; the dialer reconnects with a bumped epoch
+	link := a.rm.relayLinkManager.Get(b.node.NodeID())
+	require.NotNil(t, link)
+	_ = link.Close()
+
+	// both sides drop the peer's RelayIn once the grace period expires
+	require.Eventually(t, func() bool {
+		return b.room.GetParticipantByID(a.local.ID()) == nil && a.room.GetParticipantByID(b.local.ID()) == nil
+	}, 10*time.Second, 10*time.Millisecond)
+
+	// the reconnect exchanges snapshots again, and both RelayIns come back
+	require.Eventually(t, func() bool {
+		return b.room.GetParticipantByID(a.local.ID()) != nil && a.room.GetParticipantByID(b.local.ID()) != nil
+	}, 15*time.Second, 20*time.Millisecond)
+	require.Equal(t, 2, a.room.GetParticipantCount())
+	require.Equal(t, 2, b.room.GetParticipantCount())
 }

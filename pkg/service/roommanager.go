@@ -84,6 +84,11 @@ type RoomManager struct {
 	bus               psrpc.MessageBus
 	relaySignalClient *CloudRelaySignalClient
 	relayLinkManager  *relaylink.Manager
+	// node that announced each RelayIn participant, keyed by participant SID
+	relayOriginsLock sync.Mutex
+	relayOrigins     map[livekit.ParticipantID]livekit.NodeID
+	// how long RelayIns survive a lost link; zero means defaultRelayLinkGracePeriod
+	relayLinkGrace time.Duration
 
 	rooms map[livekit.RoomName]*rtc.Room
 
@@ -896,6 +901,10 @@ func (r *RoomManager) getOrCreateRoom(ctx context.Context, createRoom *livekit.C
 		killRoomServer()
 		killDispServer()
 
+		if r.relaySignalClient != nil {
+			go r.announceRoomOffline(roomName)
+		}
+
 		roomInfo := newRoom.ToProto()
 		r.telemetry.RoomEnded(ctx, roomInfo)
 		prometheus.RoomEnded(time.Unix(roomInfo.CreationTime, 0))
@@ -1023,6 +1032,10 @@ func (r *RoomManager) AddRemoteNodeToRoom(ctx context.Context, roomName livekit.
 			RelayAddr:    relayAddr,
 		})
 		room.AddRemoteRoom(remoteRoom)
+		// registered after AddRemoteRoom's own callback, so the room no longer counts as shared with fromNode
+		remoteRoom.AddOnClose(func() {
+			r.releaseRelayLinkIfUnshared(fromNode)
+		})
 	} else {
 		remoteRoom.SetRelayAddr(relayAddr)
 	}
@@ -1089,10 +1102,6 @@ func (r *RoomManager) ensureRelayLinkAsync(remoteNode livekit.NodeID, relayAddr 
 			"shouldDial", shouldDial,
 		)
 	}()
-}
-
-func (r *RoomManager) RemoveRemoteNodeFromRoom(ctx context.Context, roomName livekit.RoomName, fromNode livekit.NodeID) {
-
 }
 
 // manages an RTC session for a participant, runs on the RTC node

@@ -29,6 +29,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -504,6 +505,64 @@ func TestManager_ReconnectWithEpochBump(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("expected reconnect with epoch bump")
 	}
+}
+
+// Remove releases the link for good: the dialer must not redial it when the link closes.
+func TestManager_RemoveStopsReconnect(t *testing.T) {
+	smallID := livekit.NodeID("ND_rm_a")
+	largeID := livekit.NodeID("ND_rm_z")
+	keys := testKeys()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	listenAddr := ln.Addr().String()
+	require.NoError(t, ln.Close())
+
+	acceptor, err := NewManager(ManagerParams{
+		LocalNodeID: largeID,
+		Config: config.RelayTCPConfig{
+			Listen:           listenAddr,
+			VideoConnections: 1,
+		},
+		Keys: keys,
+	})
+	require.NoError(t, err)
+	require.NoError(t, acceptor.Start())
+	defer acceptor.Stop()
+
+	var removed atomic.Bool
+	var readyAfterRemove atomic.Int32
+	dialer, err := NewManager(ManagerParams{
+		LocalNodeID: smallID,
+		Config: config.RelayTCPConfig{
+			VideoConnections: 1,
+		},
+		Keys:              keys,
+		HeartbeatInterval: 50 * time.Millisecond,
+		HeartbeatTimeout:  time.Second,
+		ReconnectMin:      20 * time.Millisecond,
+		ReconnectMax:      50 * time.Millisecond,
+		OnReady: func(_ *Link) {
+			if removed.Load() {
+				readyAfterRemove.Add(1)
+			}
+		},
+	})
+	require.NoError(t, err)
+	defer dialer.Stop()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err = dialer.Dial(ctx, largeID, listenAddr)
+	require.NoError(t, err)
+
+	removed.Store(true)
+	dialer.Remove(largeID)
+
+	// long enough for several reconnect attempts with the backoff above
+	time.Sleep(500 * time.Millisecond)
+	require.Nil(t, dialer.Get(largeID))
+	require.Zero(t, readyAfterRemove.Load())
 }
 
 func TestConnHeader_RoundTrip(t *testing.T) {

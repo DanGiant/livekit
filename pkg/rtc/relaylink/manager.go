@@ -541,13 +541,14 @@ func (m *Manager) handleAccepted(conn net.Conn) error {
 
 func (m *Manager) onLinkClosed(link *Link, cause error) {
 	m.mu.Lock()
-	if cur := m.links[link.RemoteNodeID]; cur == link {
+	// Only the link currently registered for the node may trigger a reconnect.
+	// Links replaced by a newer epoch are no longer registered and must not be redialed.
+	current := m.links[link.RemoteNodeID] == link
+	if current {
 		delete(m.links, link.RemoteNodeID)
-	}
-	addr := m.targets[link.RemoteNodeID]
-	if link.RemoteAddr != "" {
-		addr = link.RemoteAddr
-		m.targets[link.RemoteNodeID] = addr
+		if link.RemoteAddr != "" {
+			m.targets[link.RemoteNodeID] = link.RemoteAddr
+		}
 	}
 	m.mu.Unlock()
 
@@ -555,7 +556,12 @@ func (m *Manager) onLinkClosed(link *Link, cause error) {
 		m.onClosed(link, cause)
 	}
 
-	if m.closed.Load() || !link.outbound || addr == "" {
+	// read the target after the callback: the owner may have released the node with Remove meanwhile
+	m.mu.Lock()
+	addr, tracked := m.targets[link.RemoteNodeID]
+	m.mu.Unlock()
+
+	if m.closed.Load() || !link.outbound || !current || !tracked || addr == "" {
 		return
 	}
 	// Dialer reconnects with bumped epoch.

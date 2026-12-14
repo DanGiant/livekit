@@ -31,22 +31,36 @@ import (
 	"github.com/livekit/livekit-server/pkg/rtc/types"
 )
 
-var ErrRelayLinkLocalIdentity = errors.New("relaylink: a local participant already uses this identity")
+var (
+	ErrRelayLinkLocalIdentity = errors.New("relaylink: a local participant already uses this identity")
+	ErrRelayLinkWrongOrigin   = errors.New("relaylink: participant was announced by another node")
+)
+
+// defaultRelayLinkGracePeriod is how long RelayIns of a node survive a lost RelayLink before they are dropped.
+// The peer re-sends its RoomSnapshot when the link comes back, so a short outage does not lose participants.
+const defaultRelayLinkGracePeriod = 10 * time.Second
+
+func (r *RoomManager) relayGracePeriod() time.Duration {
+	if r.relayLinkGrace > 0 {
+		return r.relayLinkGrace
+	}
+	return defaultRelayLinkGracePeriod
+}
 
 // StartRelayLinkParticipant creates the RelayIn participant for a remote ParticipantJoin
-// received over a RelayLink. The participant has no PeerConnection and no tracks; local
-// clients see it through ParticipantUpdate.
-func (r *RoomManager) StartRelayLinkParticipant(ctx context.Context, roomName livekit.RoomName, join relaylink.ParticipantJoinDTO) error {
+// received over a RelayLink from origin. The participant has no PeerConnection and no tracks;
+// local clients see it through ParticipantUpdate.
+func (r *RoomManager) StartRelayLinkParticipant(ctx context.Context, roomName livekit.RoomName, origin livekit.NodeID, join relaylink.ParticipantJoinDTO) error {
 	room, err := r.GetRoomByName(ctx, roomName)
 	if err != nil {
 		return err
 	}
 	defer room.Release()
 
-	return r.joinRelayLinkParticipant(room, join.Participant)
+	return r.joinRelayLinkParticipant(room, origin, join.Participant)
 }
 
-func (r *RoomManager) joinRelayLinkParticipant(room *rtc.Room, info *livekit.ParticipantInfo) error {
+func (r *RoomManager) joinRelayLinkParticipant(room *rtc.Room, origin livekit.NodeID, info *livekit.ParticipantInfo) error {
 	if info == nil {
 		return relaylink.ErrNilParticipant
 	}
@@ -106,6 +120,12 @@ func (r *RoomManager) joinRelayLinkParticipant(room *rtc.Room, info *livekit.Par
 		return err
 	}
 
+	// record the origin before Join, so the entry exists from the first moment the participant is visible
+	r.setRelayOrigin(sid, origin)
+	participant.OnClose(func(p types.LocalParticipant) {
+		r.clearRelayOrigin(p.ID())
+	})
+
 	// relayed participants never subscribe to others
 	opts := rtc.ParticipantOptions{AutoSubscribe: false}
 	if err := room.Join(participant, nil, &opts, nil); err != nil {
@@ -127,11 +147,12 @@ func (r *RoomManager) SendRelayEnvelope(remoteNode livekit.NodeID, env *fbs.Rela
 }
 
 // onRelayEnvelope handles room-scoped application envelopes received over a RelayLink.
-func (r *RoomManager) onRelayEnvelope(_ *relaylink.Link, env *fbs.RelayEnvelopeT) {
+func (r *RoomManager) onRelayEnvelope(link *relaylink.Link, env *fbs.RelayEnvelopeT) {
 	if r == nil {
 		return
 	}
 	ctx := context.Background()
+	origin := relayLinkNode(link)
 	switch env.Body.Type {
 	case fbs.EnvelopeBodyParticipantJoin:
 		dto, err := relaylink.DecodeParticipantJoin(env)
@@ -144,7 +165,7 @@ func (r *RoomManager) onRelayEnvelope(_ *relaylink.Link, env *fbs.RelayEnvelopeT
 			logger.Debugw("relay: ParticipantJoin for unknown room", "roomID", env.RoomId)
 			return
 		}
-		if err := r.StartRelayLinkParticipant(ctx, roomName, dto); err != nil {
+		if err := r.StartRelayLinkParticipant(ctx, roomName, origin, dto); err != nil {
 			logger.Warnw("relay: start RelayIn participant failed", err, "room", roomName)
 		}
 
@@ -159,7 +180,7 @@ func (r *RoomManager) onRelayEnvelope(_ *relaylink.Link, env *fbs.RelayEnvelopeT
 			logger.Debugw("relay: ParticipantLeave for unknown room", "roomID", env.RoomId)
 			return
 		}
-		if err := r.endRelayLinkParticipant(ctx, roomName, dto); err != nil {
+		if err := r.endRelayLinkParticipant(ctx, roomName, origin, dto); err != nil {
 			logger.Warnw("relay: end RelayIn participant failed", err, "room", roomName)
 		}
 
@@ -169,7 +190,7 @@ func (r *RoomManager) onRelayEnvelope(_ *relaylink.Link, env *fbs.RelayEnvelopeT
 			logger.Warnw("relay: bad RoomSnapshot", err)
 			return
 		}
-		if err := r.applyRoomSnapshot(ctx, dto); err != nil {
+		if err := r.applyRoomSnapshot(ctx, origin, dto); err != nil {
 			logger.Warnw("relay: apply RoomSnapshot failed", err, "room", dto.RoomName)
 		}
 
@@ -209,7 +230,7 @@ func (r *RoomManager) sendRoomSnapshots(remoteNode livekit.NodeID) {
 
 // applyRoomSnapshot upserts the peer's participants of a shared room. Already-present participants are
 // left as they are, so a repeated snapshot changes nothing.
-func (r *RoomManager) applyRoomSnapshot(ctx context.Context, dto relaylink.RoomSnapshotDTO) error {
+func (r *RoomManager) applyRoomSnapshot(ctx context.Context, origin livekit.NodeID, dto relaylink.RoomSnapshotDTO) error {
 	room, err := r.GetRoomByName(ctx, livekit.RoomName(dto.RoomName))
 	if err != nil {
 		return err
@@ -218,7 +239,7 @@ func (r *RoomManager) applyRoomSnapshot(ctx context.Context, dto relaylink.RoomS
 
 	var errs []error
 	for _, info := range dto.Participants {
-		if err := r.joinRelayLinkParticipant(room, info); err != nil {
+		if err := r.joinRelayLinkParticipant(room, origin, info); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -226,8 +247,8 @@ func (r *RoomManager) applyRoomSnapshot(ctx context.Context, dto relaylink.RoomS
 }
 
 // endRelayLinkParticipant removes the RelayIn participant announced by the peer's ParticipantLeave.
-// It never removes a local participant.
-func (r *RoomManager) endRelayLinkParticipant(ctx context.Context, roomName livekit.RoomName, dto relaylink.ParticipantLeaveDTO) error {
+// It never removes a local participant, nor one that another node originated.
+func (r *RoomManager) endRelayLinkParticipant(ctx context.Context, roomName livekit.RoomName, origin livekit.NodeID, dto relaylink.ParticipantLeaveDTO) error {
 	room, err := r.GetRoomByName(ctx, roomName)
 	if err != nil {
 		return err
@@ -241,8 +262,126 @@ func (r *RoomManager) endRelayLinkParticipant(ctx context.Context, roomName live
 	if !p.IsRemoteRelay() {
 		return ErrRelayLinkLocalIdentity
 	}
+	if from := r.relayOrigin(p.ID()); from != origin {
+		return ErrRelayLinkWrongOrigin
+	}
 	room.RemoveParticipant(p.Identity(), p.ID(), types.ParticipantCloseReasonNone)
 	return nil
+}
+
+// RemoveRemoteNodeFromRoom handles a RoomOffline from fromNode, which no longer has roomName.
+// This node stops relaying to fromNode for the room and drops the RelayIns that fromNode originated.
+// Closing the remote room releases the RelayLink to fromNode if no other room is shared with it.
+func (r *RoomManager) RemoveRemoteNodeFromRoom(ctx context.Context, roomName livekit.RoomName, fromNode livekit.NodeID) {
+	room, err := r.GetRoomByName(ctx, roomName)
+	if err != nil {
+		return
+	}
+	defer room.Release()
+
+	// Close also removes the remote room from the room, so it must not be removed a second time here
+	if remoteRoom, err := room.GetRemoteRoom(fromNode); err == nil {
+		remoteRoom.Close()
+	}
+	r.dropRelayInsFromNode(room, fromNode)
+}
+
+// dropRelayInsFromNode removes the RelayIns in room that fromNode originated.
+func (r *RoomManager) dropRelayInsFromNode(room *rtc.Room, fromNode livekit.NodeID) {
+	for _, p := range room.GetParticipants() {
+		if !p.IsRemoteRelay() || r.relayOrigin(p.ID()) != fromNode {
+			continue
+		}
+		room.RemoveParticipant(p.Identity(), p.ID(), types.ParticipantCloseReasonRoomClosed)
+	}
+}
+
+// releaseRelayLinkIfUnshared closes the RelayLink to node once no local room is shared with node.
+func (r *RoomManager) releaseRelayLinkIfUnshared(node livekit.NodeID) {
+	if r.relayLinkManager == nil {
+		return
+	}
+	for _, room := range r.roomsSnapshot() {
+		if _, err := room.GetRemoteRoom(node); err == nil {
+			return
+		}
+	}
+	r.relayLinkManager.Remove(node)
+}
+
+// onRelayLinkClosed handles a closed RelayLink. A node that no room is shared with anymore needs no link.
+// Otherwise the grace period starts: if no link to the node is ready when it expires, the RelayIns the
+// node originated are dropped. Its snapshot restores them on reconnect.
+func (r *RoomManager) onRelayLinkClosed(link *relaylink.Link, _ error) {
+	if r == nil || link == nil {
+		return
+	}
+	node := link.RemoteNodeID
+	r.releaseRelayLinkIfUnshared(node)
+
+	time.AfterFunc(r.relayGracePeriod(), func() {
+		if r.relayLinkManager != nil {
+			if current := r.relayLinkManager.Get(node); current != nil && current.IsReady() {
+				return
+			}
+		}
+		for _, room := range r.roomsSnapshot() {
+			r.dropRelayInsFromNode(room, node)
+		}
+	})
+}
+
+// announceRoomOffline tells the peers that this node no longer has roomName. It waits for the responses,
+// so it must run asynchronously.
+func (r *RoomManager) announceRoomOffline(roomName livekit.RoomName) {
+	if r.relaySignalClient == nil || *r.relaySignalClient == nil {
+		return
+	}
+	signalClient := *r.relaySignalClient
+	if _, err := signalClient.RoomOffline(context.Background(), roomName); err != nil {
+		logger.Debugw("relay service RoomOffline", "error", err, "RoomName", roomName)
+	}
+}
+
+// roomsSnapshot returns the local rooms without holding the manager lock.
+func (r *RoomManager) roomsSnapshot() []*rtc.Room {
+	r.lock.RLock()
+	defer r.lock.RUnlock()
+	rooms := make([]*rtc.Room, 0, len(r.rooms))
+	for _, room := range r.rooms {
+		rooms = append(rooms, room)
+	}
+	return rooms
+}
+
+func (r *RoomManager) setRelayOrigin(sid livekit.ParticipantID, origin livekit.NodeID) {
+	r.relayOriginsLock.Lock()
+	defer r.relayOriginsLock.Unlock()
+	if r.relayOrigins == nil {
+		r.relayOrigins = make(map[livekit.ParticipantID]livekit.NodeID)
+	}
+	r.relayOrigins[sid] = origin
+}
+
+func (r *RoomManager) clearRelayOrigin(sid livekit.ParticipantID) {
+	r.relayOriginsLock.Lock()
+	defer r.relayOriginsLock.Unlock()
+	delete(r.relayOrigins, sid)
+}
+
+// relayOrigin returns the node that announced the RelayIn sid, or "" if it is unknown.
+func (r *RoomManager) relayOrigin(sid livekit.ParticipantID) livekit.NodeID {
+	r.relayOriginsLock.Lock()
+	defer r.relayOriginsLock.Unlock()
+	return r.relayOrigins[sid]
+}
+
+// relayLinkNode returns the remote node of link, or "" for a nil link.
+func relayLinkNode(link *relaylink.Link) livekit.NodeID {
+	if link == nil {
+		return ""
+	}
+	return link.RemoteNodeID
 }
 
 // roomNameForRelayID finds the local room whose link-level ID matches id.

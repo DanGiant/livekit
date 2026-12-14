@@ -201,6 +201,9 @@ func (m *RemoteRoom) Close() {
 	// wait for reconcileWorker routine stop
 	<-m.doneCh
 
+	// the peer must learn that relayed participants are gone before this remote room is dropped
+	m.leaveRelayedParticipants()
+
 	m.lock.Lock()
 	onclose := m.onClose
 	m.onClose = make([]func(), 0)
@@ -322,16 +325,7 @@ func (m *RemoteRoom) reconcileParticipantRelaying(r *participantRelaying) {
 		r.lock.Unlock()
 
 		go func() {
-			env := relaylink.EncodeParticipantLeave(0, relaylink.ParticipantLeaveDTO{
-				RoomID:         relaylink.RoomID(string(m.room.Name())),
-				ParticipantSID: r.participantID,
-				Reason:         livekit.DisconnectReason_UNKNOWN_REASON,
-			})
-			if err := m.roomManager.SendRelayEnvelope(m.remoteNodeID, env); err != nil {
-				// best effort: a lost leave leaves a stale RelayIn on the peer until link-close cleanup (plan step 14)
-				m.logger.Warnw("send participant leave failed", err,
-					"ParticipantID", r.participantID, "remoteNodeID", m.remoteNodeID, "RoomName", m.room.Name())
-			}
+			m.sendParticipantLeave(r.participantID)
 
 			r.lock.Lock()
 			r.participant = nil
@@ -349,6 +343,41 @@ func (m *RemoteRoom) reconcileParticipantRelaying(r *participantRelaying) {
 		delete(m.participantRelayings, r.participantID)
 	}
 	m.lock.Unlock()
+}
+
+// sendParticipantLeave tells the peer that a relayed participant is gone. Best effort: a lost leave leaves a
+// stale RelayIn on the peer until the link-close grace cleanup removes it.
+func (m *RemoteRoom) sendParticipantLeave(participantID livekit.ParticipantID) {
+	env := relaylink.EncodeParticipantLeave(0, relaylink.ParticipantLeaveDTO{
+		RoomID:         relaylink.RoomID(string(m.room.Name())),
+		ParticipantSID: participantID,
+		Reason:         livekit.DisconnectReason_UNKNOWN_REASON,
+	})
+	if err := m.roomManager.SendRelayEnvelope(m.remoteNodeID, env); err != nil {
+		m.logger.Warnw("send participant leave failed", err,
+			"ParticipantID", participantID, "remoteNodeID", m.remoteNodeID, "RoomName", m.room.Name())
+	}
+}
+
+// leaveRelayedParticipants sends a ParticipantLeave for every participant of this room that is desired or relayed.
+// Desired but not yet relayed is included: the peer may already know the participant from a RoomSnapshot while
+// the ParticipantJoin is still pending. A Leave for an unknown participant is a no-op on the peer.
+// It runs on close, after the reconcile worker has stopped, so no other path will send these leaves.
+func (m *RemoteRoom) leaveRelayedParticipants() {
+	m.lock.RLock()
+	relayings := make([]*participantRelaying, 0, len(m.participantRelayings))
+	for _, r := range m.participantRelayings {
+		relayings = append(relayings, r)
+	}
+	m.lock.RUnlock()
+
+	for _, r := range relayings {
+		if !r.beginEnd() {
+			continue
+		}
+		m.sendParticipantLeave(r.participantID)
+		r.finishEnd()
+	}
 }
 
 // participantJoinEnvelope builds the FlatBuffer ParticipantJoin that announces a local participant to the peer.
@@ -463,6 +492,27 @@ func (r *participantRelaying) isDesired() bool {
 	r.lock.RLock()
 	defer r.lock.RUnlock()
 	return r.desired
+}
+
+// beginEnd moves a desired or relayed participant to ENDING. It returns false if there is nothing to end,
+// or if another path is already ending it.
+func (r *participantRelaying) beginEnd() bool {
+	r.lock.Lock()
+	defer r.lock.Unlock()
+	if (!r.relayed && !r.desired) || r.state == RelayingStatus_ENDING {
+		return false
+	}
+	r.state = RelayingStatus_ENDING
+	return true
+}
+
+// finishEnd resets a participant after its ParticipantLeave was sent.
+func (r *participantRelaying) finishEnd() {
+	r.lock.Lock()
+	defer r.lock.Unlock()
+	r.participant = nil
+	r.relayed = false
+	r.state = RelayingStatus_IDLE
 }
 
 func (r *participantRelaying) setState(newState RelayingStatus) {

@@ -108,6 +108,40 @@ func TestRemoteRoom_EmitsJoinAndLeaveOverRelayLink(t *testing.T) {
 	require.Equal(t, local.ID(), leaveDTO.ParticipantSID)
 }
 
+// Closing the remote room tells the peer that the relayed participant is gone, exactly once.
+func TestRemoteRoom_CloseSendsLeaveForRelayedParticipants(t *testing.T) {
+	rm, local := newRemoteRoomForRelayLinkTest(t)
+	sender := &fakeRelayEnvelopeSender{}
+
+	rr := NewRemoteRoom(RemoteRoomParams{
+		Logger:       logger.GetLogger(),
+		RoomManager:  sender,
+		Room:         rm,
+		RemoteNodeID: "ND_remote",
+	})
+
+	rr.AddParticipant(local.ID())
+	require.Eventually(t, func() bool {
+		rr.lock.RLock()
+		relaying := rr.participantRelayings[local.ID()]
+		rr.lock.RUnlock()
+		return relaying != nil && relaying.getState() == RelayingStatus_ACTIVE
+	}, 3*time.Second, 10*time.Millisecond)
+	require.Equal(t, 1, sender.count())
+
+	rr.Close()
+	require.Equal(t, 2, sender.count())
+	leave := sender.at(1)
+	require.Equal(t, fbs.EnvelopeBodyParticipantLeave, leave.Body.Type)
+	leaveDTO, err := relaylink.DecodeParticipantLeave(leave)
+	require.NoError(t, err)
+	require.Equal(t, local.ID(), leaveDTO.ParticipantSID)
+
+	// a second close is a no-op
+	rr.Close()
+	require.Equal(t, 2, sender.count())
+}
+
 // While the link is not ready, the join stays pending and is retried by the reconcile loop.
 func TestRemoteRoom_RetriesJoinUntilLinkReady(t *testing.T) {
 	rm, local := newRemoteRoomForRelayLinkTest(t)
