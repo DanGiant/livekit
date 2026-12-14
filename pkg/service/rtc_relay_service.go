@@ -91,10 +91,15 @@ func NewRTCRelayService(conf config.RtcRelayConfig, node routing.LocalNode, room
 
 	var linkManager *relaylink.Manager
 	if conf.TCP.IsConfigured() {
+		keys := map[string]string{}
+		if roomManager != nil && roomManager.config != nil {
+			keys = roomManager.config.Keys
+		}
 		linkManager, err = relaylink.NewManager(relaylink.ManagerParams{
 			LocalNodeID: node.NodeID(),
 			Config:      conf.TCP,
 			Logger:      logger.GetLogger(),
+			Keys:        keys,
 		})
 		if err != nil {
 			return nil, err

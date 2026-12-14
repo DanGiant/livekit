@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/livekit/livekit-server/pkg/config"
+	"github.com/livekit/livekit-server/pkg/rtc/relaylink/fbs"
 	"github.com/livekit/protocol/livekit"
 	"github.com/livekit/protocol/logger"
 	"go.uber.org/atomic"
@@ -37,10 +38,17 @@ var (
 	ErrLinkNotComplete = errors.New("relaylink: dialed link incomplete")
 )
 
-const dialTimeout = 10 * time.Second
+const (
+	defaultDialTimeout       = 10 * time.Second
+	defaultHandshakeTimeout  = 10 * time.Second
+	defaultHeartbeatInterval = 2 * time.Second
+	defaultHeartbeatTimeout  = 6 * time.Second
+	defaultReconnectMin      = 500 * time.Millisecond
+	defaultReconnectMax      = 30 * time.Second
+)
 
-// Manager owns the nodeID → *Link table, TLS listener, and outbound dials.
-// Lexicographically smaller nodeID dials; the peer only accepts.
+// Manager owns the nodeID → *Link table, TLS listener, outbound dials,
+// LinkHello handshake, heartbeat, and dialer-side reconnect with epoch.
 type Manager struct {
 	localNodeID livekit.NodeID
 	conf        config.RelayTCPConfig
@@ -50,9 +58,25 @@ type Manager struct {
 	serverTLS *tls.Config
 	clientTLS *tls.Config
 
-	mu     sync.Mutex
-	links  map[livekit.NodeID]*Link
+	apiKey    string
+	apiSecret string
+	keys      map[string]string
+
+	handshakeTimeout  time.Duration
+	heartbeatInterval time.Duration
+	heartbeatTimeout  time.Duration
+	reconnectMin      time.Duration
+	reconnectMax      time.Duration
+	dialTimeout       time.Duration
+
+	onReady    func(*Link)
+	onClosed   func(*Link, error)
+	onEnvelope func(*Link, *fbs.RelayEnvelopeT)
+
+	mu      sync.Mutex
+	links   map[livekit.NodeID]*Link
 	dialing map[livekit.NodeID]struct{}
+	targets map[livekit.NodeID]string // last known dial address for reconnect
 
 	ln     net.Listener
 	closed atomic.Bool
@@ -63,6 +87,20 @@ type ManagerParams struct {
 	LocalNodeID livekit.NodeID
 	Config      config.RelayTCPConfig
 	Logger      logger.Logger
+
+	// Keys are API key→secret pairs used to sign/verify LinkHello JWTs.
+	// Empty disables JWT auth (local/dev).
+	Keys map[string]string
+
+	HandshakeTimeout  time.Duration
+	HeartbeatInterval time.Duration
+	HeartbeatTimeout  time.Duration
+	ReconnectMin      time.Duration
+	ReconnectMax      time.Duration
+
+	OnReady    func(*Link)
+	OnClosed   func(*Link, error)
+	OnEnvelope func(*Link, *fbs.RelayEnvelopeT)
 }
 
 func NewManager(params ManagerParams) (*Manager, error) {
@@ -80,15 +118,51 @@ func NewManager(params ManagerParams) (*Manager, error) {
 		return nil, err
 	}
 
+	apiKey, apiSecret := firstKeyPair(params.Keys)
+
+	handshakeTimeout := params.HandshakeTimeout
+	if handshakeTimeout == 0 {
+		handshakeTimeout = defaultHandshakeTimeout
+	}
+	heartbeatInterval := params.HeartbeatInterval
+	if heartbeatInterval == 0 {
+		heartbeatInterval = defaultHeartbeatInterval
+	}
+	heartbeatTimeout := params.HeartbeatTimeout
+	if heartbeatTimeout == 0 {
+		heartbeatTimeout = defaultHeartbeatTimeout
+	}
+	reconnectMin := params.ReconnectMin
+	if reconnectMin == 0 {
+		reconnectMin = defaultReconnectMin
+	}
+	reconnectMax := params.ReconnectMax
+	if reconnectMax == 0 {
+		reconnectMax = defaultReconnectMax
+	}
+
 	return &Manager{
-		localNodeID: params.LocalNodeID,
-		conf:        params.Config,
-		mediaCount:  MediaConnCount(params.Config.VideoConnections),
-		log:         log.WithValues("localNode", params.LocalNodeID),
-		serverTLS:   serverTLS,
-		clientTLS:   clientTLS,
-		links:       make(map[livekit.NodeID]*Link),
-		dialing:     make(map[livekit.NodeID]struct{}),
+		localNodeID:       params.LocalNodeID,
+		conf:              params.Config,
+		mediaCount:        MediaConnCount(params.Config.VideoConnections),
+		log:               log.WithValues("localNode", params.LocalNodeID),
+		serverTLS:         serverTLS,
+		clientTLS:         clientTLS,
+		apiKey:            apiKey,
+		apiSecret:         apiSecret,
+		keys:              params.Keys,
+		handshakeTimeout:  handshakeTimeout,
+		heartbeatInterval: heartbeatInterval,
+		heartbeatTimeout:  heartbeatTimeout,
+		reconnectMin:      reconnectMin,
+		reconnectMax:      reconnectMax,
+		dialTimeout:       defaultDialTimeout,
+		onReady:           params.OnReady,
+		onClosed:          params.OnClosed,
+		onEnvelope:        params.OnEnvelope,
+		links:             make(map[livekit.NodeID]*Link),
+		dialing:           make(map[livekit.NodeID]struct{}),
+		targets:           make(map[livekit.NodeID]string),
 	}, nil
 }
 
@@ -132,6 +206,7 @@ func (m *Manager) Start() error {
 		"advertise", m.conf.Advertise,
 		"tls", m.serverTLS != nil,
 		"mediaConnections", m.mediaCount,
+		"auth", len(m.keys) > 0,
 	)
 
 	m.wg.Add(1)
@@ -171,17 +246,21 @@ func (m *Manager) Get(remoteNodeID livekit.NodeID) *Link {
 	return m.links[remoteNodeID]
 }
 
-// GetOrDial returns an existing complete Link, or dials a new one when this node should dial.
+// GetOrDial returns an existing ready Link, or dials a new one when this node should dial.
 func (m *Manager) GetOrDial(ctx context.Context, remoteNodeID livekit.NodeID, addr string) (*Link, error) {
-	if link := m.Get(remoteNodeID); link != nil && link.IsComplete() && !link.IsClosed() {
+	if link := m.Get(remoteNodeID); link != nil && link.IsReady() {
 		return link, nil
 	}
 	return m.Dial(ctx, remoteNodeID, addr)
 }
 
-// Dial opens 1 control + mediaCount media connections to addr.
+// Dial opens 1 control + mediaCount media connections, then completes LinkHello.
 // Only the lexicographically smaller nodeID may dial.
 func (m *Manager) Dial(ctx context.Context, remoteNodeID livekit.NodeID, addr string) (*Link, error) {
+	return m.dialWithEpoch(ctx, remoteNodeID, addr, 1)
+}
+
+func (m *Manager) dialWithEpoch(ctx context.Context, remoteNodeID livekit.NodeID, addr string, epoch uint64) (*Link, error) {
 	if m.closed.Load() {
 		return nil, ErrManagerClosed
 	}
@@ -196,7 +275,7 @@ func (m *Manager) Dial(ctx context.Context, remoteNodeID livekit.NodeID, addr st
 	}
 
 	m.mu.Lock()
-	if link := m.links[remoteNodeID]; link != nil && link.IsComplete() && !link.IsClosed() {
+	if link := m.links[remoteNodeID]; link != nil && link.IsReady() {
 		m.mu.Unlock()
 		return link, nil
 	}
@@ -205,6 +284,7 @@ func (m *Manager) Dial(ctx context.Context, remoteNodeID livekit.NodeID, addr st
 		return nil, errors.New("relaylink: dial already in progress")
 	}
 	m.dialing[remoteNodeID] = struct{}{}
+	m.targets[remoteNodeID] = addr
 	m.mu.Unlock()
 
 	defer func() {
@@ -213,7 +293,7 @@ func (m *Manager) Dial(ctx context.Context, remoteNodeID livekit.NodeID, addr st
 		m.mu.Unlock()
 	}()
 
-	link := newLink(remoteNodeID, addr, m.mediaCount)
+	link := newLink(remoteNodeID, addr, m.mediaCount, epoch, true)
 
 	control, err := m.dialOne(ctx, addr, ConnHeader{
 		Kind:   ConnKindControl,
@@ -252,30 +332,54 @@ func (m *Manager) Dial(ctx context.Context, remoteNodeID livekit.NodeID, addr st
 	}
 
 	m.mu.Lock()
-	if existing := m.links[remoteNodeID]; existing != nil && !existing.IsClosed() {
+	if existing := m.links[remoteNodeID]; existing != nil && existing.IsReady() {
 		m.mu.Unlock()
 		_ = link.Close()
 		return existing, nil
 	}
+	if existing := m.links[remoteNodeID]; existing != nil && !existing.IsClosed() {
+		_ = existing.Close()
+	}
 	m.links[remoteNodeID] = link
 	m.mu.Unlock()
 
-	m.log.Infow("relay link dialed",
+	m.log.Infow("relay link dialed, starting handshake",
 		"remoteNode", remoteNodeID,
 		"addr", addr,
+		"epoch", epoch,
 		"mediaConnections", m.mediaCount,
 	)
-	return link, nil
+
+	m.startSession(link)
+
+	select {
+	case <-ctx.Done():
+		_ = link.Close()
+		return nil, ctx.Err()
+	case <-link.Done():
+		if link.IsReady() {
+			// Closed after ready by concurrent Stop; still return success if raced.
+			return link, nil
+		}
+		return nil, ErrHandshakeFailed
+	case <-link.Ready():
+		if !link.IsReady() {
+			return nil, ErrHandshakeFailed
+		}
+		return link, nil
+	}
 }
 
 func (m *Manager) dialOne(ctx context.Context, addr string, header ConnHeader) (net.Conn, error) {
-	dialer := &net.Dialer{Timeout: dialTimeout}
+	timeout := m.dialTimeout
+	if deadline, ok := ctx.Deadline(); ok {
+		if d := time.Until(deadline); d > 0 && d < timeout {
+			timeout = d
+		}
+	}
+	dialer := &net.Dialer{Timeout: timeout}
 	var conn net.Conn
 	var err error
-
-	if deadline, ok := ctx.Deadline(); ok {
-		dialer.Deadline = deadline
-	}
 
 	if m.clientTLS != nil {
 		tlsConf := m.clientTLS.Clone()
@@ -329,7 +433,7 @@ func (m *Manager) handleAccepted(conn net.Conn) error {
 	}
 	setTCPNoDelay(conn)
 
-	_ = conn.SetReadDeadline(time.Now().Add(dialTimeout))
+	_ = conn.SetReadDeadline(time.Now().Add(m.dialTimeout))
 	header, err := ReadConnHeader(conn)
 	_ = conn.SetReadDeadline(time.Time{})
 	if err != nil {
@@ -341,9 +445,23 @@ func (m *Manager) handleAccepted(conn net.Conn) error {
 
 	m.mu.Lock()
 	link := m.links[header.NodeID]
-	if link == nil || link.IsClosed() {
-		link = newLink(header.NodeID, conn.RemoteAddr().String(), m.mediaCount)
+	switch {
+	case link == nil || link.IsClosed():
+		link = newLink(header.NodeID, conn.RemoteAddr().String(), m.mediaCount, 1, false)
 		m.links[header.NodeID] = link
+	case link.IsReady() && header.Kind == ConnKindControl:
+		// Peer reconnect: replace the ready link.
+		old := link
+		link = newLink(header.NodeID, conn.RemoteAddr().String(), m.mediaCount, old.Epoch()+1, false)
+		m.links[header.NodeID] = link
+		m.mu.Unlock()
+		_ = old.Close()
+		m.mu.Lock()
+	case !link.IsComplete():
+		// Attach to in-progress link.
+	default:
+		m.mu.Unlock()
+		return errors.New("relaylink: unexpected connection for ready link")
 	}
 	m.mu.Unlock()
 
@@ -361,12 +479,79 @@ func (m *Manager) handleAccepted(conn net.Conn) error {
 	}
 
 	if link.IsComplete() {
-		m.log.Infow("relay link accepted complete",
+		m.log.Infow("relay link accepted complete, starting handshake",
 			"remoteNode", header.NodeID,
 			"mediaConnections", m.mediaCount,
 		)
+		m.startSession(link)
 	}
 	return nil
+}
+
+func (m *Manager) onLinkClosed(link *Link, cause error) {
+	m.mu.Lock()
+	if cur := m.links[link.RemoteNodeID]; cur == link {
+		delete(m.links, link.RemoteNodeID)
+	}
+	addr := m.targets[link.RemoteNodeID]
+	if link.RemoteAddr != "" {
+		addr = link.RemoteAddr
+		m.targets[link.RemoteNodeID] = addr
+	}
+	m.mu.Unlock()
+
+	if m.onClosed != nil {
+		m.onClosed(link, cause)
+	}
+
+	if m.closed.Load() || !link.outbound || addr == "" {
+		return
+	}
+	// Dialer reconnects with bumped epoch.
+	m.scheduleReconnect(link.RemoteNodeID, addr, link.Epoch()+1)
+}
+
+func (m *Manager) scheduleReconnect(remoteNodeID livekit.NodeID, addr string, epoch uint64) {
+	m.wg.Add(1)
+	go func() {
+		defer m.wg.Done()
+		backoff := m.reconnectMin
+		nextEpoch := epoch
+		for !m.closed.Load() {
+			m.log.Infow("relay link reconnect scheduled",
+				"remoteNode", remoteNodeID,
+				"addr", addr,
+				"epoch", nextEpoch,
+				"backoff", backoff,
+			)
+			timer := time.NewTimer(backoff)
+			<-timer.C
+			if m.closed.Load() {
+				return
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), m.dialTimeout+m.handshakeTimeout)
+			link, err := m.dialWithEpoch(ctx, remoteNodeID, addr, nextEpoch)
+			cancel()
+			if err == nil && link != nil && link.IsReady() {
+				m.log.Infow("relay link reconnected",
+					"remoteNode", remoteNodeID,
+					"epoch", link.Epoch(),
+				)
+				return
+			}
+			m.log.Infow("relay link reconnect failed",
+				"remoteNode", remoteNodeID,
+				"epoch", nextEpoch,
+				"error", err,
+			)
+			nextEpoch++
+			backoff *= 2
+			if backoff > m.reconnectMax {
+				backoff = m.reconnectMax
+			}
+		}
+	}()
 }
 
 // Remove closes and drops the Link for remoteNodeID, if any.
@@ -374,6 +559,7 @@ func (m *Manager) Remove(remoteNodeID livekit.NodeID) {
 	m.mu.Lock()
 	link := m.links[remoteNodeID]
 	delete(m.links, remoteNodeID)
+	delete(m.targets, remoteNodeID)
 	m.mu.Unlock()
 	if link != nil {
 		_ = link.Close()
