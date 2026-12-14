@@ -1389,7 +1389,7 @@ func (p *ParticipantImpl) CanSubscribeMetrics() bool {
 func (p *ParticipantImpl) Verify() bool {
 	state := p.State()
 	isActive := state != livekit.ParticipantInfo_JOINING && state != livekit.ParticipantInfo_JOINED
-	p.params.Logger.Infow("verify participant", "state", state, "OneShotMode", p.params.UseOneShotSignallingMode, "isActive", isActive)
+	p.params.Logger.Debugw("verify participant", "state", state, "OneShotMode", p.params.UseOneShotSignallingMode, "isActive", isActive)
 	if p.params.UseOneShotSignallingMode && p.TransportManager != nil {
 		isActive = isActive && p.TransportManager.HasPublisherEverConnected()
 	}
