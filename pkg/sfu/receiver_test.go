@@ -23,8 +23,16 @@ import (
 	"testing"
 
 	"github.com/gammazero/workerpool"
+	"github.com/pion/sdp/v3"
+	"github.com/pion/webrtc/v4"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/atomic"
+
+	"github.com/livekit/protocol/livekit"
+	"github.com/livekit/protocol/logger"
+
+	dd "github.com/livekit/livekit-server/pkg/sfu/rtpextension/dependencydescriptor"
 )
 
 func TestWebRTCReceiver_OnCloseHandler(t *testing.T) {
@@ -210,4 +218,95 @@ func writeRTP() {
 		h := fnv.New128()
 		s = h.Sum(s)
 	}
+}
+
+// relayedTrackRemote is a TrackRemote for a track that arrives over a RelayLink: there is no webrtc.TrackRemote.
+type relayedTrackRemote struct {
+	id    string
+	codec webrtc.RTPCodecParameters
+}
+
+func (t *relayedTrackRemote) ID() string                       { return t.id }
+func (t *relayedTrackRemote) RID() string                      { return "" }
+func (t *relayedTrackRemote) Msid() string                     { return "" }
+func (t *relayedTrackRemote) SSRC() webrtc.SSRC                { return 0 }
+func (t *relayedTrackRemote) StreamID() string                 { return "stream" }
+func (t *relayedTrackRemote) Kind() webrtc.RTPCodecType        { return webrtc.RTPCodecTypeVideo }
+func (t *relayedTrackRemote) Codec() webrtc.RTPCodecParameters { return t.codec }
+func (t *relayedTrackRemote) RTCTrack() *webrtc.TrackRemote    { return nil }
+
+func relayedVP8Track() *relayedTrackRemote {
+	return &relayedTrackRemote{
+		id: "TR_relayed",
+		codec: webrtc.RTPCodecParameters{
+			RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000},
+			PayloadType:        96,
+		},
+	}
+}
+
+func newRelayedReceiver(t *testing.T, track TrackRemote, opts ...ReceiverOpts) *WebRTCReceiver {
+	t.Helper()
+	ti := &livekit.TrackInfo{Sid: "TR_relayed", Type: livekit.TrackType_VIDEO}
+	w := NewWebRTCReceiver(nil, track, ti, logger.GetLogger(), nil, DefaultStreamTrackerManagerConfig, opts...)
+	require.NotNil(t, w)
+	return w
+}
+
+// A relayed track has no RTPReceiver: construction and the accessors must not dereference it.
+func TestWebRTCReceiver_NilRTPReceiverWithoutHeaderExtensions(t *testing.T) {
+	w := newRelayedReceiver(t, relayedVP8Track())
+
+	require.Nil(t, w.receiver)
+	require.Nil(t, w.HeaderExtensions())
+	require.Equal(t, webrtc.MimeTypeVP8, w.Codec().MimeType)
+	require.Equal(t, livekit.TrackID("TR_relayed"), w.TrackID())
+	require.Equal(t, "stream", w.StreamID())
+	require.Equal(t, webrtc.RTPCodecTypeVideo, w.Kind())
+	require.Nil(t, w.streamTrackerManager.ddTracker)
+}
+
+// The injected extensions are what the receiver reports, and they stand in for the RTPReceiver's.
+func TestWebRTCReceiver_NilRTPReceiverWithInjectedHeaderExtensions(t *testing.T) {
+	exts := []webrtc.RTPHeaderExtensionParameter{
+		{URI: sdp.SDESMidURI, ID: 1},
+		{URI: sdp.AudioLevelURI, ID: 3},
+	}
+	w := newRelayedReceiver(t, relayedVP8Track(), WithHeaderExtensions(exts))
+
+	require.Nil(t, w.receiver)
+	require.Equal(t, exts, w.HeaderExtensions())
+}
+
+// Injected extensions are used even when empty: an explicit empty list means "no extensions", not "unknown".
+func TestWebRTCReceiver_InjectedEmptyHeaderExtensions(t *testing.T) {
+	w := newRelayedReceiver(t, relayedVP8Track(), WithHeaderExtensions([]webrtc.RTPHeaderExtensionParameter{}))
+
+	require.NotNil(t, w.HeaderExtensions())
+	require.Empty(t, w.HeaderExtensions())
+}
+
+// An SVC track needs the dependency descriptor extension to build its DD tracker; with a nil RTPReceiver it
+// must come from the injected extensions.
+func TestWebRTCReceiver_NilRTPReceiverSVCUsesInjectedDependencyDescriptor(t *testing.T) {
+	svcTrack := &relayedTrackRemote{
+		id: "TR_svc",
+		codec: webrtc.RTPCodecParameters{
+			RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP9, ClockRate: 90000},
+			PayloadType:        98,
+		},
+	}
+
+	withDD := newRelayedReceiver(t, svcTrack, WithHeaderExtensions([]webrtc.RTPHeaderExtensionParameter{
+		{URI: dd.ExtensionURI, ID: 9},
+	}))
+	require.NotNil(t, withDD.streamTrackerManager.ddTracker)
+
+	withoutDD := newRelayedReceiver(t, svcTrack, WithHeaderExtensions([]webrtc.RTPHeaderExtensionParameter{
+		{URI: sdp.SDESMidURI, ID: 1},
+	}))
+	require.Nil(t, withoutDD.streamTrackerManager.ddTracker)
+
+	noInjection := newRelayedReceiver(t, svcTrack)
+	require.Nil(t, noInjection.streamTrackerManager.ddTracker)
 }

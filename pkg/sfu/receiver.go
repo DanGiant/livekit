@@ -158,7 +158,9 @@ type WebRTCReceiver struct {
 	trackID            livekit.TrackID
 	streamID           string
 	kind               webrtc.RTPCodecType
-	receiver           *webrtc.RTPReceiver
+	receiver           *webrtc.RTPReceiver // receiver is nil for tracks that arrive over a RelayLink; their header extensions are injected instead
+	headerExtensions   []webrtc.RTPHeaderExtensionParameter
+	injectedHeaderExts bool
 	codec              webrtc.RTPCodecParameters
 	codecState         ReceiverCodecState
 	codecStateLock     sync.Mutex
@@ -243,6 +245,16 @@ func WithForwardStats(forwardStats *ForwardStats) ReceiverOpts {
 	}
 }
 
+// WithHeaderExtensions injects the RTP header extensions of the track. Use it when the receiver has no
+// RTPReceiver (a track relayed over a RelayLink), since the extensions cannot be read from one.
+func WithHeaderExtensions(exts []webrtc.RTPHeaderExtensionParameter) ReceiverOpts {
+	return func(w *WebRTCReceiver) *WebRTCReceiver {
+		w.headerExtensions = exts
+		w.injectedHeaderExts = true
+		return w
+	}
+}
+
 // NewWebRTCReceiver creates a new webrtc track receiver
 func NewWebRTCReceiver(
 	receiver *webrtc.RTPReceiver,
@@ -300,7 +312,7 @@ func NewWebRTCReceiver(
 	w.streamTrackerManager.SetListener(w)
 	// SVC-TODO: Handle DD for non-SVC cases???
 	if w.isSVC {
-		for _, ext := range receiver.GetParameters().HeaderExtensions {
+		for _, ext := range w.headerExtensionParams() {
 			if ext.URI == dd.ExtensionURI {
 				w.streamTrackerManager.AddDependencyDescriptorTrackers()
 				break
@@ -389,6 +401,18 @@ func (w *WebRTCReceiver) Mime() mime.MimeType {
 }
 
 func (w *WebRTCReceiver) HeaderExtensions() []webrtc.RTPHeaderExtensionParameter {
+	return w.headerExtensionParams()
+}
+
+// headerExtensionParams returns the injected header extensions if set, otherwise the ones negotiated
+// on the RTPReceiver. It returns nil when there is neither (a relayed track without injection).
+func (w *WebRTCReceiver) headerExtensionParams() []webrtc.RTPHeaderExtensionParameter {
+	if w.injectedHeaderExts {
+		return w.headerExtensions
+	}
+	if w.receiver == nil {
+		return nil
+	}
 	return w.receiver.GetParameters().HeaderExtensions
 }
 
