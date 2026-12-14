@@ -302,3 +302,50 @@ func TestRelayLinkLoss_DropsRelayInsAfterGraceAndRestoresOnReconnect(t *testing.
 	require.Equal(t, 2, a.room.GetParticipantCount())
 	require.Equal(t, 2, b.room.GetParticipantCount())
 }
+
+// HasParticipants only counts local participants, so a node with only RelayIn participants left
+// can shut down gracefully on SIGINT/SIGTERM without waiting forever.
+func TestRelayLinkHasParticipants_IgnoresRelayIn(t *testing.T) {
+	a := newRelayTestNode(t, "alice")
+	b := newRelayTestNode(t, "bob")
+	connectRelayTestNodes(t, a, b)
+
+	require.True(t, b.rm.HasParticipants())
+
+	b.room.RemoveParticipant(b.local.Identity(), b.local.ID(), types.ParticipantCloseReasonClientRequestLeave)
+	require.Equal(t, 1, b.room.GetParticipantCount())
+	require.NotNil(t, b.room.GetParticipantByID(a.local.ID()))
+	require.False(t, b.rm.HasParticipants())
+}
+
+// NodeOffline from a shutting-down node drops its RemoteRoom, RelayIns, and RelayLink on peers,
+// while leaving other remote nodes untouched.
+func TestRelayLinkNodeOffline_DropsRemoteNodeAcrossRooms(t *testing.T) {
+	a := newRelayTestNode(t, "alice")
+	b := newRelayTestNode(t, "bob")
+	c := newRelayTestNode(t, "carol")
+	connectRelayTestNodes(t, a, b)
+	connectRelayTestNodes(t, c, b)
+
+	svc := &CloudRelayService{
+		nodeID:         b.node.NodeID(),
+		sessionHandler: &defaultRelaySessionHandler{roomManager: b.rm},
+	}
+	resp, err := svc.NodeOffline(context.Background(), &rpc.NodeOfflineRequest{
+		NodeId: string(a.node.NodeID()),
+	})
+	require.NoError(t, err)
+	require.Equal(t, string(b.node.NodeID()), resp.NodeId)
+
+	require.Nil(t, b.room.GetParticipantByID(a.local.ID()))
+	require.NotNil(t, b.room.GetParticipantByID(c.local.ID()))
+	_, err = b.room.GetRemoteRoom(a.node.NodeID())
+	require.Error(t, err)
+	_, err = b.room.GetRemoteRoom(c.node.NodeID())
+	require.NoError(t, err)
+
+	require.Nil(t, b.rm.relayLinkManager.Get(a.node.NodeID()))
+	link := b.rm.relayLinkManager.Get(c.node.NodeID())
+	require.NotNil(t, link)
+	require.True(t, link.IsReady())
+}

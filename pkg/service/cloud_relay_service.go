@@ -62,6 +62,23 @@ func (s *CloudRelayService) RoomOffline(ctx context.Context, req *rpc.RoomOfflin
 	}, nil
 }
 
+func (s *CloudRelayService) NodeOffline(ctx context.Context, req *rpc.NodeOfflineRequest) (*rpc.NodeOfflineResponse, error) {
+	logger.Infow("Receive NodeOffline request", "RemoteNodeID", req.NodeId)
+
+	if livekit.NodeID(req.NodeId) == s.nodeID {
+		return &rpc.NodeOfflineResponse{NodeId: string(s.nodeID)}, nil
+	}
+
+	if err := s.sessionHandler.HandleNodeOffline(ctx, livekit.NodeID(req.NodeId)); err != nil {
+		logger.Errorw("handle NodeOffline request failed", err, "RemoteNodeID", req.NodeId)
+		return nil, err
+	}
+
+	return &rpc.NodeOfflineResponse{
+		NodeId: string(s.nodeID),
+	}, nil
+}
+
 func (s *CloudRelayService) RoomSignalRelay(stream psrpc.ServerStream[*rpc.RoomSignalRelayResponse, *rpc.RoomSignalRelayRequest]) error {
 	req, ok := <-stream.Channel()
 	if !ok {

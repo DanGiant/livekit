@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"time"
 
@@ -143,6 +144,29 @@ func (s *RTCRelayService) Stop() {
 	}
 	if s.relaySvcClient != nil {
 		s.relaySvcClient.Close()
+	}
+	if s.natsConn != nil {
+		s.natsConn.Close()
+	}
+}
+
+// BroadcastNodeOffline notifies peer nodes over NATS that this node is shutting down,
+// so they immediately drop remote rooms and RelayIns originated by this node.
+func (s *RTCRelayService) BroadcastNodeOffline(timeout time.Duration) {
+	if s == nil || s.signalClient == nil || *s.signalClient == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	nodes, err := (*s.signalClient).NodeOffline(ctx)
+	if err != nil {
+		logger.Warnw("relay service NodeOffline broadcast failed", err)
+	} else {
+		logger.Infow("relay service NodeOffline broadcast completed", "ackedNodes", len(nodes))
+	}
+	if s.natsConn != nil {
+		_ = s.natsConn.FlushTimeout(timeout)
 	}
 }
 

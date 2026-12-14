@@ -32,6 +32,8 @@ type RelaySessionHandler interface {
 
 	HandleRoomOffline(ctx context.Context, roomName livekit.RoomName, fromNode livekit.NodeID) error
 
+	HandleNodeOffline(ctx context.Context, fromNode livekit.NodeID) error
+
 	HandleRelaySession(
 		ctx context.Context,
 		pi routing.ParticipantRelayInit,
@@ -87,6 +89,14 @@ func (s *defaultRelaySessionHandler) HandleRoomOffline(ctx context.Context, room
 	defer room.Release()
 
 	s.roomManager.RemoveRemoteNodeFromRoom(ctx, roomName, remoteNode)
+	return nil
+}
+
+func (s *defaultRelaySessionHandler) HandleNodeOffline(ctx context.Context, remoteNode livekit.NodeID) error {
+	if s.roomManager.currentNode != nil && s.roomManager.currentNode.NodeID() == remoteNode {
+		return nil
+	}
+	s.roomManager.RemoveRemoteNode(ctx, remoteNode)
 	return nil
 }
 
@@ -162,6 +172,7 @@ type CloudRelaySignalClient interface {
 	ActiveCount() int
 	RoomOnline(ctx context.Context, roomName livekit.RoomName, isServerNode bool) (nodes []RemoteRelayNode, err error)
 	RoomOffline(ctx context.Context, roomName livekit.RoomName) (nodes *[]livekit.NodeID, err error)
+	NodeOffline(ctx context.Context) (nodes []livekit.NodeID, err error)
 	StartParticipantRelaySignal(ctx context.Context, roomName livekit.RoomName, toNode livekit.NodeID, pri routing.ParticipantRelayInit) (connectionID livekit.ConnectionID, reqSink routing.MessageSink, resSource routing.MessageSource, err error)
 }
 
@@ -308,6 +319,36 @@ func (r *cloudRelayServiceSignalClient) RoomOffline(ctx context.Context, roomNam
 		}
 	}
 
+}
+
+func (r *cloudRelayServiceSignalClient) NodeOffline(ctx context.Context) ([]livekit.NodeID, error) {
+	req := &rpc.NodeOfflineRequest{
+		NodeId: string(r.localNode),
+	}
+	res, err := r.client.NodeOffline(ctx, rpc.RoomTopic("room.*"), req)
+	if err != nil {
+		logger.Warnw("NodeOffline failed", err, "nodeID", r.localNode)
+		return nil, err
+	}
+
+	nodes := make([]livekit.NodeID, 0)
+	for {
+		select {
+		case resp, ok := <-res:
+			if !ok {
+				return nodes, nil
+			}
+			if resp == nil || resp.Result == nil {
+				continue
+			}
+			if resp.Result.NodeId != "" && resp.Result.NodeId != string(r.localNode) {
+				nodes = append(nodes, livekit.NodeID(resp.Result.NodeId))
+			}
+
+		case <-ctx.Done():
+			return nodes, nil
+		}
+	}
 }
 
 func (r *cloudRelayServiceSignalClient) StartParticipantRelaySignal(

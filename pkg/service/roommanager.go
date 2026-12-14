@@ -216,7 +216,7 @@ func (r *RoomManager) HasParticipants() bool {
 	defer r.lock.RUnlock()
 
 	for _, room := range r.rooms {
-		if len(room.GetParticipants()) != 0 {
+		if len(room.GetLocalParticipants()) != 0 {
 			return true
 		}
 	}

@@ -339,6 +339,7 @@ func (s *LivekitServer) Stop(force bool) {
 
 	s.router.Stop()
 	if s.relayService != nil {
+		s.relayService.BroadcastNodeOffline(1 * time.Second)
 		s.relayService.Stop()
 	}
 	close(s.doneChan)

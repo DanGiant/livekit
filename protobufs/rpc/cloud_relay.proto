@@ -52,6 +52,18 @@ service CloudRelayService {
     };
   };
 
+  rpc NodeOffline(NodeOfflineRequest) returns (NodeOfflineResponse) {
+    option (psrpc.options) = {
+      topics: true
+      type: MULTI
+      topic_params: {
+        group: "room"
+        names: ["room"]
+        typed: true
+      };
+    };
+  };
+
   rpc RoomSignalRelay(RoomSignalRelayRequest) returns (RoomSignalRelayResponse) {
     option (psrpc.options) = {
       stream: true
@@ -131,4 +143,12 @@ message RoomOfflineRequest {
 message RoomOfflineResponse {
   string room_name = 1;
   string node_id = 2;
+}
+
+message NodeOfflineRequest {
+  string node_id = 1;
+}
+
+message NodeOfflineResponse {
+  string node_id = 1;
 }

@@ -606,6 +606,94 @@ func (x *RoomOfflineResponse) GetNodeId() string {
 	return ""
 }
 
+type NodeOfflineRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	NodeId        string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *NodeOfflineRequest) Reset() {
+	*x = NodeOfflineRequest{}
+	mi := &file_protobufs_rpc_cloud_relay_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *NodeOfflineRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*NodeOfflineRequest) ProtoMessage() {}
+
+func (x *NodeOfflineRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_protobufs_rpc_cloud_relay_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use NodeOfflineRequest.ProtoReflect.Descriptor instead.
+func (*NodeOfflineRequest) Descriptor() ([]byte, []int) {
+	return file_protobufs_rpc_cloud_relay_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *NodeOfflineRequest) GetNodeId() string {
+	if x != nil {
+		return x.NodeId
+	}
+	return ""
+}
+
+type NodeOfflineResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	NodeId        string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *NodeOfflineResponse) Reset() {
+	*x = NodeOfflineResponse{}
+	mi := &file_protobufs_rpc_cloud_relay_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *NodeOfflineResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*NodeOfflineResponse) ProtoMessage() {}
+
+func (x *NodeOfflineResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_protobufs_rpc_cloud_relay_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use NodeOfflineResponse.ProtoReflect.Descriptor instead.
+func (*NodeOfflineResponse) Descriptor() ([]byte, []int) {
+	return file_protobufs_rpc_cloud_relay_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *NodeOfflineResponse) GetNodeId() string {
+	if x != nil {
+		return x.NodeId
+	}
+	return ""
+}
+
 var File_protobufs_rpc_cloud_relay_proto protoreflect.FileDescriptor
 
 const file_protobufs_rpc_cloud_relay_proto_rawDesc = "" +
@@ -660,12 +748,18 @@ const file_protobufs_rpc_cloud_relay_proto_rawDesc = "" +
 	"\anode_id\x18\x02 \x01(\tR\x06nodeId\"K\n" +
 	"\x13RoomOfflineResponse\x12\x1b\n" +
 	"\troom_name\x18\x01 \x01(\tR\broomName\x12\x17\n" +
-	"\anode_id\x18\x02 \x01(\tR\x06nodeId2\xcd\x02\n" +
+	"\anode_id\x18\x02 \x01(\tR\x06nodeId\"-\n" +
+	"\x12NodeOfflineRequest\x12\x17\n" +
+	"\anode_id\x18\x01 \x01(\tR\x06nodeId\".\n" +
+	"\x13NodeOfflineResponse\x12\x17\n" +
+	"\anode_id\x18\x01 \x01(\tR\x06nodeId2\xb1\x03\n" +
 	"\x11CloudRelayService\x12_\n" +
 	"\n" +
 	"RoomOnline\x12\x1a.livekit.RoomOnlineRequest\x1a\x1b.livekit.RoomOnlineResponse\"\x18\xb2\x89\x01\x14\x10\x01\x1a\x0e\n" +
 	"\x04room\x12\x04room\x18\x01@\x02\x12b\n" +
 	"\vRoomOffline\x12\x1b.livekit.RoomOfflineRequest\x1a\x1c.livekit.RoomOfflineResponse\"\x18\xb2\x89\x01\x14\x10\x01\x1a\x0e\n" +
+	"\x04room\x12\x04room\x18\x01@\x02\x12b\n" +
+	"\vNodeOffline\x12\x1b.livekit.NodeOfflineRequest\x1a\x1c.livekit.NodeOfflineResponse\"\x18\xb2\x89\x01\x14\x10\x01\x1a\x0e\n" +
 	"\x04room\x12\x04room\x18\x01@\x02\x12s\n" +
 	"\x0fRoomSignalRelay\x12\x1f.livekit.RoomSignalRelayRequest\x1a .livekit.RoomSignalRelayResponse\"\x1d\xb2\x89\x01\x19\x10\x01\x1a\x13\n" +
 	"\x04node\x12\anode_id\x18\x01 \x01 \x01B\aZ\x05.;rpcb\x06proto3"
@@ -682,7 +776,7 @@ func file_protobufs_rpc_cloud_relay_proto_rawDescGZIP() []byte {
 	return file_protobufs_rpc_cloud_relay_proto_rawDescData
 }
 
-var file_protobufs_rpc_cloud_relay_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
+var file_protobufs_rpc_cloud_relay_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
 var file_protobufs_rpc_cloud_relay_proto_goTypes = []any{
 	(*StartRelaySession)(nil),         // 0: livekit.StartRelaySession
 	(*ForwardParticipant)(nil),        // 1: livekit.ForwardParticipant
@@ -692,29 +786,33 @@ var file_protobufs_rpc_cloud_relay_proto_goTypes = []any{
 	(*RoomOnlineResponse)(nil),        // 5: livekit.RoomOnlineResponse
 	(*RoomOfflineRequest)(nil),        // 6: livekit.RoomOfflineRequest
 	(*RoomOfflineResponse)(nil),       // 7: livekit.RoomOfflineResponse
-	(*livekit.ClientInfo)(nil),        // 8: livekit.ClientInfo
-	(livekit.ReconnectReason)(0),      // 9: livekit.ReconnectReason
-	(*livekit.CreateRoomRequest)(nil), // 10: livekit.CreateRoomRequest
-	(*livekit.ParticipantInfo)(nil),   // 11: livekit.ParticipantInfo
-	(*livekit.SignalRequest)(nil),     // 12: livekit.SignalRequest
-	(*livekit.SignalResponse)(nil),    // 13: livekit.SignalResponse
+	(*NodeOfflineRequest)(nil),        // 8: livekit.NodeOfflineRequest
+	(*NodeOfflineResponse)(nil),       // 9: livekit.NodeOfflineResponse
+	(*livekit.ClientInfo)(nil),        // 10: livekit.ClientInfo
+	(livekit.ReconnectReason)(0),      // 11: livekit.ReconnectReason
+	(*livekit.CreateRoomRequest)(nil), // 12: livekit.CreateRoomRequest
+	(*livekit.ParticipantInfo)(nil),   // 13: livekit.ParticipantInfo
+	(*livekit.SignalRequest)(nil),     // 14: livekit.SignalRequest
+	(*livekit.SignalResponse)(nil),    // 15: livekit.SignalResponse
 }
 var file_protobufs_rpc_cloud_relay_proto_depIdxs = []int32{
-	8,  // 0: livekit.StartRelaySession.client:type_name -> livekit.ClientInfo
-	9,  // 1: livekit.StartRelaySession.reconnect_reason:type_name -> livekit.ReconnectReason
-	10, // 2: livekit.StartRelaySession.create_room:type_name -> livekit.CreateRoomRequest
-	11, // 3: livekit.ForwardParticipant.participant:type_name -> livekit.ParticipantInfo
+	10, // 0: livekit.StartRelaySession.client:type_name -> livekit.ClientInfo
+	11, // 1: livekit.StartRelaySession.reconnect_reason:type_name -> livekit.ReconnectReason
+	12, // 2: livekit.StartRelaySession.create_room:type_name -> livekit.CreateRoomRequest
+	13, // 3: livekit.ForwardParticipant.participant:type_name -> livekit.ParticipantInfo
 	0,  // 4: livekit.RoomSignalRelayRequest.start_relay_session:type_name -> livekit.StartRelaySession
-	12, // 5: livekit.RoomSignalRelayRequest.requests:type_name -> livekit.SignalRequest
-	13, // 6: livekit.RoomSignalRelayResponse.responses:type_name -> livekit.SignalResponse
+	14, // 5: livekit.RoomSignalRelayRequest.requests:type_name -> livekit.SignalRequest
+	15, // 6: livekit.RoomSignalRelayResponse.responses:type_name -> livekit.SignalResponse
 	4,  // 7: livekit.CloudRelayService.RoomOnline:input_type -> livekit.RoomOnlineRequest
 	6,  // 8: livekit.CloudRelayService.RoomOffline:input_type -> livekit.RoomOfflineRequest
-	2,  // 9: livekit.CloudRelayService.RoomSignalRelay:input_type -> livekit.RoomSignalRelayRequest
-	5,  // 10: livekit.CloudRelayService.RoomOnline:output_type -> livekit.RoomOnlineResponse
-	7,  // 11: livekit.CloudRelayService.RoomOffline:output_type -> livekit.RoomOfflineResponse
-	3,  // 12: livekit.CloudRelayService.RoomSignalRelay:output_type -> livekit.RoomSignalRelayResponse
-	10, // [10:13] is the sub-list for method output_type
-	7,  // [7:10] is the sub-list for method input_type
+	8,  // 9: livekit.CloudRelayService.NodeOffline:input_type -> livekit.NodeOfflineRequest
+	2,  // 10: livekit.CloudRelayService.RoomSignalRelay:input_type -> livekit.RoomSignalRelayRequest
+	5,  // 11: livekit.CloudRelayService.RoomOnline:output_type -> livekit.RoomOnlineResponse
+	7,  // 12: livekit.CloudRelayService.RoomOffline:output_type -> livekit.RoomOfflineResponse
+	9,  // 13: livekit.CloudRelayService.NodeOffline:output_type -> livekit.NodeOfflineResponse
+	3,  // 14: livekit.CloudRelayService.RoomSignalRelay:output_type -> livekit.RoomSignalRelayResponse
+	11, // [11:15] is the sub-list for method output_type
+	7,  // [7:11] is the sub-list for method input_type
 	7,  // [7:7] is the sub-list for extension type_name
 	7,  // [7:7] is the sub-list for extension extendee
 	0,  // [0:7] is the sub-list for field type_name
@@ -732,7 +830,7 @@ func file_protobufs_rpc_cloud_relay_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_protobufs_rpc_cloud_relay_proto_rawDesc), len(file_protobufs_rpc_cloud_relay_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   8,
+			NumMessages:   10,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

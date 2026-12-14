@@ -389,6 +389,24 @@ func (r *RoomManager) RemoveRemoteNodeFromRoom(ctx context.Context, roomName liv
 	r.dropRelayInsFromNode(room, fromNode)
 }
 
+// RemoveRemoteNode handles a NodeOffline from fromNode, which is shutting down.
+// Every local room stops relaying to fromNode and drops the RelayIns that fromNode originated,
+// and the RelayLink to fromNode is closed immediately.
+func (r *RoomManager) RemoveRemoteNode(_ context.Context, fromNode livekit.NodeID) {
+	if fromNode == "" || (r.currentNode != nil && fromNode == r.currentNode.NodeID()) {
+		return
+	}
+	for _, room := range r.roomsSnapshot() {
+		if remoteRoom, err := room.GetRemoteRoom(fromNode); err == nil {
+			remoteRoom.Close()
+		}
+		r.dropRelayInsFromNode(room, fromNode)
+	}
+	if r.relayLinkManager != nil {
+		r.relayLinkManager.Remove(fromNode)
+	}
+}
+
 // dropRelayInsFromNode removes the RelayIns in room that fromNode originated.
 func (r *RoomManager) dropRelayInsFromNode(room *rtc.Room, fromNode livekit.NodeID) {
 	for _, p := range room.GetParticipants() {
