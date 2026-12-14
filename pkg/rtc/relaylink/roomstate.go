@@ -231,36 +231,22 @@ func trackPublishFromFb(tp *fbs.TrackPublishT) *livekit.TrackInfo {
 	return t
 }
 
-// --- DisconnectReason mapping (FB subset ↔ livekit) ---
+// --- DisconnectReason mapping (1:1 numeric parity with livekit.DisconnectReason) ---
 
 func EncodeDisconnectReason(r livekit.DisconnectReason) fbs.DisconnectReason {
-	switch r {
-	case livekit.DisconnectReason_CLIENT_INITIATED:
-		return fbs.DisconnectReasonCLIENT_INITIATED
-	case livekit.DisconnectReason_DUPLICATE_IDENTITY:
-		return fbs.DisconnectReasonDUPLICATE_IDENTITY
-	case livekit.DisconnectReason_SERVER_SHUTDOWN:
-		return fbs.DisconnectReasonSERVER_SHUTDOWN
-	case livekit.DisconnectReason_ROOM_CLOSED, livekit.DisconnectReason_ROOM_DELETED:
-		return fbs.DisconnectReasonROOM_CLOSED
-	default:
-		return fbs.DisconnectReasonUNKNOWN
+	fb := fbs.DisconnectReason(r)
+	if _, ok := fbs.EnumNamesDisconnectReason[fb]; ok {
+		return fb
 	}
+	return fbs.DisconnectReasonUNKNOWN_REASON
 }
 
 func DecodeDisconnectReason(r fbs.DisconnectReason) livekit.DisconnectReason {
-	switch r {
-	case fbs.DisconnectReasonCLIENT_INITIATED:
-		return livekit.DisconnectReason_CLIENT_INITIATED
-	case fbs.DisconnectReasonDUPLICATE_IDENTITY:
-		return livekit.DisconnectReason_DUPLICATE_IDENTITY
-	case fbs.DisconnectReasonSERVER_SHUTDOWN:
-		return livekit.DisconnectReason_SERVER_SHUTDOWN
-	case fbs.DisconnectReasonROOM_CLOSED:
-		return livekit.DisconnectReason_ROOM_CLOSED
-	default:
-		return livekit.DisconnectReason_UNKNOWN_REASON
+	lk := livekit.DisconnectReason(r)
+	if _, ok := livekit.DisconnectReason_name[int32(lk)]; ok {
+		return lk
 	}
+	return livekit.DisconnectReason_UNKNOWN_REASON
 }
 
 // --- Encode / Decode room-state envelopes ---

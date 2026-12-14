@@ -190,10 +190,14 @@ func TestEncodeDecode_ParticipantLeave(t *testing.T) {
 }
 
 func TestDisconnectReason_Mapping(t *testing.T) {
-	require.Equal(t, fbs.DisconnectReasonROOM_CLOSED, EncodeDisconnectReason(livekit.DisconnectReason_ROOM_CLOSED))
-	require.Equal(t, fbs.DisconnectReasonROOM_CLOSED, EncodeDisconnectReason(livekit.DisconnectReason_ROOM_DELETED))
-	require.Equal(t, livekit.DisconnectReason_ROOM_CLOSED, DecodeDisconnectReason(fbs.DisconnectReasonROOM_CLOSED))
-	require.Equal(t, livekit.DisconnectReason_UNKNOWN_REASON, DecodeDisconnectReason(fbs.DisconnectReasonUNKNOWN))
+	for val := range livekit.DisconnectReason_name {
+		lk := livekit.DisconnectReason(val)
+		fb := EncodeDisconnectReason(lk)
+		require.Equal(t, fbs.DisconnectReason(val), fb, "encode %v", lk)
+		require.Equal(t, lk, DecodeDisconnectReason(fb), "decode %v", fb)
+	}
+	require.Equal(t, fbs.DisconnectReasonUNKNOWN_REASON, EncodeDisconnectReason(livekit.DisconnectReason(99)))
+	require.Equal(t, livekit.DisconnectReason_UNKNOWN_REASON, DecodeDisconnectReason(fbs.DisconnectReason(99)))
 }
 
 func TestDecode_WrongBodyType(t *testing.T) {

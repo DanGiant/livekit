@@ -7,27 +7,54 @@ import "strconv"
 type DisconnectReason int8
 
 const (
-	DisconnectReasonUNKNOWN            DisconnectReason = 0
-	DisconnectReasonCLIENT_INITIATED   DisconnectReason = 1
-	DisconnectReasonDUPLICATE_IDENTITY DisconnectReason = 2
-	DisconnectReasonSERVER_SHUTDOWN    DisconnectReason = 3
-	DisconnectReasonROOM_CLOSED        DisconnectReason = 4
+	DisconnectReasonUNKNOWN_REASON      DisconnectReason = 0
+	DisconnectReasonCLIENT_INITIATED    DisconnectReason = 1
+	DisconnectReasonDUPLICATE_IDENTITY  DisconnectReason = 2
+	DisconnectReasonSERVER_SHUTDOWN     DisconnectReason = 3
+	DisconnectReasonPARTICIPANT_REMOVED DisconnectReason = 4
+	DisconnectReasonROOM_DELETED        DisconnectReason = 5
+	DisconnectReasonSTATE_MISMATCH      DisconnectReason = 6
+	DisconnectReasonJOIN_FAILURE        DisconnectReason = 7
+	DisconnectReasonMIGRATION           DisconnectReason = 8
+	DisconnectReasonSIGNAL_CLOSE        DisconnectReason = 9
+	DisconnectReasonROOM_CLOSED         DisconnectReason = 10
+	DisconnectReasonUSER_UNAVAILABLE    DisconnectReason = 11
+	DisconnectReasonUSER_REJECTED       DisconnectReason = 12
+	DisconnectReasonSIP_TRUNK_FAILURE   DisconnectReason = 13
 )
 
 var EnumNamesDisconnectReason = map[DisconnectReason]string{
-	DisconnectReasonUNKNOWN:            "UNKNOWN",
-	DisconnectReasonCLIENT_INITIATED:   "CLIENT_INITIATED",
-	DisconnectReasonDUPLICATE_IDENTITY: "DUPLICATE_IDENTITY",
-	DisconnectReasonSERVER_SHUTDOWN:    "SERVER_SHUTDOWN",
-	DisconnectReasonROOM_CLOSED:        "ROOM_CLOSED",
+	DisconnectReasonUNKNOWN_REASON:      "UNKNOWN_REASON",
+	DisconnectReasonCLIENT_INITIATED:    "CLIENT_INITIATED",
+	DisconnectReasonDUPLICATE_IDENTITY:  "DUPLICATE_IDENTITY",
+	DisconnectReasonSERVER_SHUTDOWN:     "SERVER_SHUTDOWN",
+	DisconnectReasonPARTICIPANT_REMOVED: "PARTICIPANT_REMOVED",
+	DisconnectReasonROOM_DELETED:        "ROOM_DELETED",
+	DisconnectReasonSTATE_MISMATCH:      "STATE_MISMATCH",
+	DisconnectReasonJOIN_FAILURE:        "JOIN_FAILURE",
+	DisconnectReasonMIGRATION:           "MIGRATION",
+	DisconnectReasonSIGNAL_CLOSE:        "SIGNAL_CLOSE",
+	DisconnectReasonROOM_CLOSED:         "ROOM_CLOSED",
+	DisconnectReasonUSER_UNAVAILABLE:    "USER_UNAVAILABLE",
+	DisconnectReasonUSER_REJECTED:       "USER_REJECTED",
+	DisconnectReasonSIP_TRUNK_FAILURE:   "SIP_TRUNK_FAILURE",
 }
 
 var EnumValuesDisconnectReason = map[string]DisconnectReason{
-	"UNKNOWN":            DisconnectReasonUNKNOWN,
-	"CLIENT_INITIATED":   DisconnectReasonCLIENT_INITIATED,
-	"DUPLICATE_IDENTITY": DisconnectReasonDUPLICATE_IDENTITY,
-	"SERVER_SHUTDOWN":    DisconnectReasonSERVER_SHUTDOWN,
-	"ROOM_CLOSED":        DisconnectReasonROOM_CLOSED,
+	"UNKNOWN_REASON":      DisconnectReasonUNKNOWN_REASON,
+	"CLIENT_INITIATED":    DisconnectReasonCLIENT_INITIATED,
+	"DUPLICATE_IDENTITY":  DisconnectReasonDUPLICATE_IDENTITY,
+	"SERVER_SHUTDOWN":     DisconnectReasonSERVER_SHUTDOWN,
+	"PARTICIPANT_REMOVED": DisconnectReasonPARTICIPANT_REMOVED,
+	"ROOM_DELETED":        DisconnectReasonROOM_DELETED,
+	"STATE_MISMATCH":      DisconnectReasonSTATE_MISMATCH,
+	"JOIN_FAILURE":        DisconnectReasonJOIN_FAILURE,
+	"MIGRATION":           DisconnectReasonMIGRATION,
+	"SIGNAL_CLOSE":        DisconnectReasonSIGNAL_CLOSE,
+	"ROOM_CLOSED":         DisconnectReasonROOM_CLOSED,
+	"USER_UNAVAILABLE":    DisconnectReasonUSER_UNAVAILABLE,
+	"USER_REJECTED":       DisconnectReasonUSER_REJECTED,
+	"SIP_TRUNK_FAILURE":   DisconnectReasonSIP_TRUNK_FAILURE,
 }
 
 func (v DisconnectReason) String() string {
