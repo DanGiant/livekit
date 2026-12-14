@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 
 	flatbuffers "github.com/google/flatbuffers/go"
 
@@ -34,6 +35,27 @@ var (
 	ErrNilEnvelope      = errors.New("relaylink: nil envelope")
 )
 
+// builderPool reuses FlatBuffer builders for the media path and general EncodeEnvelope calls.
+var builderPool = sync.Pool{
+	New: func() any {
+		return flatbuffers.NewBuilder(1024)
+	},
+}
+
+func acquireBuilder() *flatbuffers.Builder {
+	b := builderPool.Get().(*flatbuffers.Builder)
+	b.Reset()
+	return b
+}
+
+func releaseBuilder(b *flatbuffers.Builder) {
+	if b == nil {
+		return
+	}
+	b.Reset()
+	builderPool.Put(b)
+}
+
 // WriteEnvelope serializes env as a FlatBuffer and writes a little-endian uint32
 // length-prefixed frame to w. The length does not include the 4-byte header.
 func WriteEnvelope(w io.Writer, env *fbs.RelayEnvelopeT) error {
@@ -41,14 +63,7 @@ func WriteEnvelope(w io.Writer, env *fbs.RelayEnvelopeT) error {
 	if err != nil {
 		return err
 	}
-
-	var hdr [4]byte
-	binary.LittleEndian.PutUint32(hdr[:], uint32(len(payload)))
-	if _, err := w.Write(hdr[:]); err != nil {
-		return err
-	}
-	_, err = w.Write(payload)
-	return err
+	return WriteEnvelopePayload(w, payload)
 }
 
 // ReadEnvelope reads one length-prefixed FlatBuffer frame from r and returns the unpacked envelope.
@@ -79,7 +94,9 @@ func EncodeEnvelope(env *fbs.RelayEnvelopeT) ([]byte, error) {
 		return nil, ErrNilEnvelope
 	}
 
-	builder := flatbuffers.NewBuilder(256)
+	builder := acquireBuilder()
+	defer releaseBuilder(builder)
+
 	offset := env.Pack(builder)
 	fbs.FinishRelayEnvelopeBuffer(builder, offset)
 	payload := builder.FinishedBytes()
@@ -93,6 +110,23 @@ func EncodeEnvelope(env *fbs.RelayEnvelopeT) ([]byte, error) {
 	out := make([]byte, len(payload))
 	copy(out, payload)
 	return out, nil
+}
+
+// WriteEnvelopePayload writes a little-endian uint32 length-prefixed FlatBuffer payload to w.
+func WriteEnvelopePayload(w io.Writer, payload []byte) error {
+	if len(payload) == 0 {
+		return ErrEnvelopeEmpty
+	}
+	if len(payload) > MaxEnvelopeSize {
+		return fmt.Errorf("%w: %d", ErrEnvelopeTooLarge, len(payload))
+	}
+	var hdr [4]byte
+	binary.LittleEndian.PutUint32(hdr[:], uint32(len(payload)))
+	if _, err := w.Write(hdr[:]); err != nil {
+		return err
+	}
+	_, err := w.Write(payload)
+	return err
 }
 
 // DecodeEnvelope unpacks a FlatBuffer payload (no length prefix) into RelayEnvelopeT.

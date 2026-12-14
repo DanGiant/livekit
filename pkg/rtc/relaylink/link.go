@@ -63,6 +63,7 @@ type Link struct {
 	control        net.Conn
 	media          []net.Conn
 	controlWriteMu sync.Mutex
+	mediaWriteMu   []sync.Mutex
 
 	state    atomic.Int32
 	epoch    atomic.Uint64
@@ -81,6 +82,7 @@ func newLink(remoteNodeID livekit.NodeID, remoteAddr string, mediaCount int, epo
 		RemoteNodeID: remoteNodeID,
 		RemoteAddr:   remoteAddr,
 		media:        make([]net.Conn, mediaCount),
+		mediaWriteMu: make([]sync.Mutex, mediaCount),
 		outbound:     outbound,
 		readyCh:      make(chan struct{}),
 		doneCh:       make(chan struct{}),
@@ -231,6 +233,39 @@ func (l *Link) WriteControl(env *fbs.RelayEnvelopeT) error {
 	l.controlWriteMu.Lock()
 	defer l.controlWriteMu.Unlock()
 	return WriteEnvelope(conn, env)
+}
+
+// WriteMedia serializes and writes a FlatBuffer envelope on media connection index.
+// Concurrent writers for the same index are serialized; different indexes do not share a lock.
+func (l *Link) WriteMedia(index int, env *fbs.RelayEnvelopeT) error {
+	payload, err := EncodeEnvelope(env)
+	if err != nil {
+		return err
+	}
+	return l.WriteMediaPayload(index, payload)
+}
+
+// WriteMediaPayload writes a length-prefixed FlatBuffer payload on media connection index.
+// payload must remain valid for the duration of the call.
+func (l *Link) WriteMediaPayload(index int, payload []byte) error {
+	if l.closed.Load() {
+		return ErrLinkClosed
+	}
+	l.mu.RLock()
+	if index < 0 || index >= len(l.media) {
+		l.mu.RUnlock()
+		return ErrMediaIndexOutOfRange
+	}
+	conn := l.media[index]
+	writeMu := &l.mediaWriteMu[index]
+	l.mu.RUnlock()
+	if conn == nil {
+		return ErrLinkIncomplete
+	}
+
+	writeMu.Lock()
+	defer writeMu.Unlock()
+	return WriteEnvelopePayload(conn, payload)
 }
 
 func (l *Link) Close() error {
