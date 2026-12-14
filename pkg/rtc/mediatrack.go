@@ -16,11 +16,13 @@ package rtc
 
 import (
 	"context"
+	"errors"
 	"math"
 	"sync"
 	"time"
 
 	"github.com/pion/rtcp"
+	"github.com/pion/transport/v3/packetio"
 	"github.com/pion/webrtc/v4"
 	"go.uber.org/atomic"
 
@@ -29,6 +31,7 @@ import (
 
 	"github.com/livekit/livekit-server/pkg/config"
 	"github.com/livekit/livekit-server/pkg/rtc/dynacast"
+	"github.com/livekit/livekit-server/pkg/rtc/relaylink"
 	"github.com/livekit/livekit-server/pkg/rtc/types"
 	"github.com/livekit/livekit-server/pkg/sfu"
 	"github.com/livekit/livekit-server/pkg/sfu/buffer"
@@ -36,6 +39,11 @@ import (
 	"github.com/livekit/livekit-server/pkg/sfu/mime"
 	"github.com/livekit/livekit-server/pkg/telemetry"
 	util "github.com/livekit/mediatransportutil"
+)
+
+var (
+	errRelayBufferUnavailable   = errors.New("relay: could not create buffer for relayed track")
+	errRelayReceiverUnavailable = errors.New("relay: receiver for relayed track is not a WebRTCReceiver")
 )
 
 // MediaTrack represents a WebRTC track that needs to be forwarded
@@ -426,6 +434,82 @@ func (t *MediaTrack) AddReceiver(receiver *webrtc.RTPReceiver, track sfu.TrackRe
 		)
 	})
 	return newCodec
+}
+
+// AddRelayReceiver attaches a stream that arrives over a RelayLink. There is no webrtc.RTPReceiver: the
+// WebRTCReceiver is created with a nil RTPReceiver and takes its header extensions from the TrackChannel,
+// and the Buffer is bound from the TrackChannel's codec, so relayed RTP is parsed like PeerConnection RTP.
+// It returns true when the receiver for this codec is new.
+func (t *MediaTrack) AddRelayReceiver(track *relaylink.RelayTrackRemote) (bool, error) {
+	ssrc := uint32(track.SSRC())
+	existing := t.params.BufferFactory.GetBuffer(ssrc) != nil
+	buff, ok := t.params.BufferFactory.GetOrNew(packetio.RTPBufferPacket, ssrc).(*buffer.Buffer)
+	if !ok || buff == nil {
+		return false, errRelayBufferUnavailable
+	}
+
+	var newCodec bool
+	mimeType := mime.NormalizeMimeType(track.Codec().MimeType)
+	ti := t.MediaTrackReceiver.TrackInfoClone()
+
+	t.lock.Lock()
+	wr := t.MediaTrackReceiver.Receiver(mimeType)
+	if wr == nil {
+		newWR := sfu.NewWebRTCReceiver(
+			nil,
+			track,
+			ti,
+			LoggerWithCodecMime(t.params.Logger, mimeType),
+			t.params.OnRTCP,
+			t.params.VideoConfig.StreamTrackerManager,
+			sfu.WithPliThrottleConfig(t.params.PLIThrottleConfig),
+			sfu.WithAudioConfig(t.params.AudioConfig),
+			sfu.WithLoadBalanceThreshold(20),
+			sfu.WithStreamTrackers(),
+			sfu.WithForwardStats(t.params.ForwardStats),
+			sfu.WithHeaderExtensions(track.HeaderExtensions()),
+		)
+		newWR.OnCloseHandler(func() {
+			t.MediaTrackReceiver.SetClosing()
+			t.MediaTrackReceiver.ClearReceiver(mimeType, false)
+			if t.MediaTrackReceiver.TryClose() {
+				if t.dynacastManager != nil {
+					t.dynacastManager.Close()
+				}
+			}
+		})
+
+		t.buffer = buff
+		t.MediaTrackReceiver.SetupReceiver(newWR, 0, "")
+		wr = newWR
+		newCodec = true
+	}
+	t.lock.Unlock()
+
+	receiver, ok := wr.(*sfu.WebRTCReceiver)
+	if !ok {
+		return newCodec, errRelayReceiverUnavailable
+	}
+	if err := receiver.AddUpTrack(track, buff); err != nil {
+		// a buffer that already existed belongs to a live stream, only close one this call created
+		if !existing {
+			buff.Close()
+		}
+		return newCodec, err
+	}
+
+	t.MediaTrackReceiver.SetLayerSsrc(mimeType, track.RID(), ssrc)
+
+	// bitrates is 0: per-layer bitrates come with simulcast channels
+	buff.Bind(
+		webrtc.RTPParameters{
+			Codecs:           []webrtc.RTPCodecParameters{track.Codec()},
+			HeaderExtensions: track.HeaderExtensions(),
+		},
+		track.Codec().RTPCodecCapability,
+		0,
+	)
+	return newCodec, nil
 }
 
 func (t *MediaTrack) GetConnectionScoreAndQuality() (float32, livekit.ConnectionQuality) {

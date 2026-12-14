@@ -1,0 +1,129 @@
+// Copyright 2025 LiveKit, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package rtc
+
+import (
+	"testing"
+
+	"github.com/pion/rtcp"
+	"github.com/pion/rtp"
+	"github.com/pion/webrtc/v4"
+	"github.com/stretchr/testify/require"
+
+	"github.com/livekit/protocol/livekit"
+	"github.com/livekit/protocol/logger"
+
+	"github.com/livekit/livekit-server/pkg/rtc/relaylink"
+	"github.com/livekit/livekit-server/pkg/sfu/buffer"
+	"github.com/livekit/livekit-server/pkg/sfu/mime"
+)
+
+func newRelayMediaTrack(t *testing.T, ti *livekit.TrackInfo) (*MediaTrack, *buffer.Factory) {
+	t.Helper()
+	factory := buffer.NewFactoryOfBufferFactory(500, 100).CreateBufferFactory()
+	mt := NewMediaTrack(MediaTrackParams{
+		ParticipantID:       "PA_remote",
+		ParticipantIdentity: "remote",
+		BufferFactory:       factory,
+		Logger:              logger.GetLogger(),
+		OnRTCP:              func([]rtcp.Packet) {},
+	}, ti)
+	return mt, factory
+}
+
+func opusRelayTrack(ssrc uint32) *relaylink.RelayTrackRemote {
+	return relaylink.NewRelayTrackRemote(relaylink.RelayTrackRemoteParams{
+		TrackID:  "TR_relay",
+		StreamID: "stream",
+		Kind:     webrtc.RTPCodecTypeAudio,
+		Channel: relaylink.TrackChannelDTO{
+			ChannelID:   1,
+			SSRC:        ssrc,
+			MimeType:    webrtc.MimeTypeOpus,
+			PayloadType: 111,
+			ClockRate:   48000,
+			Channels:    2,
+			HeaderExtensions: []webrtc.RTPHeaderExtensionParameter{
+				{URI: "urn:ietf:params:rtp-hdrext:ssrc-audio-level", ID: 1},
+			},
+		},
+	})
+}
+
+func TestMediaTrackAddRelayReceiverBindsBuffer(t *testing.T) {
+	mt, factory := newRelayMediaTrack(t, &livekit.TrackInfo{
+		Sid:  "TR_relay",
+		Name: "mic",
+		Type: livekit.TrackType_AUDIO,
+	})
+	track := opusRelayTrack(4321)
+
+	newCodec, err := mt.AddRelayReceiver(track)
+	require.NoError(t, err)
+	require.True(t, newCodec)
+
+	wr := mt.Receiver(mime.MimeTypeOpus)
+	require.NotNil(t, wr)
+	require.Equal(t, mime.MimeTypeOpus, wr.Mime())
+	require.Equal(t, track.HeaderExtensions(), wr.HeaderExtensions())
+
+	buff := factory.GetBuffer(4321)
+	require.NotNil(t, buff)
+	require.Equal(t, uint32(4321), buff.GetMediaSSRC())
+	require.Equal(t, uint32(48000), buff.GetClockRate())
+
+	// the bound buffer parses relayed RTP straight away (not queued as pending) and counts it
+	pkt := rtp.Packet{
+		Header: rtp.Header{
+			Version:        2,
+			PayloadType:    111,
+			SequenceNumber: 7,
+			Timestamp:      960,
+			SSRC:           4321,
+		},
+		Payload: []byte{1, 2, 3},
+	}
+	raw, err := pkt.Marshal()
+	require.NoError(t, err)
+	_, err = buff.Write(raw)
+	require.NoError(t, err)
+	require.Equal(t, uint32(1), buff.GetStats().Packets)
+}
+
+func TestMediaTrackAddRelayReceiverSameCodec(t *testing.T) {
+	mt, factory := newRelayMediaTrack(t, &livekit.TrackInfo{
+		Sid:  "TR_relay",
+		Type: livekit.TrackType_AUDIO,
+	})
+
+	newCodec, err := mt.AddRelayReceiver(opusRelayTrack(1000))
+	require.NoError(t, err)
+	require.True(t, newCodec)
+	first := mt.Receiver(mime.MimeTypeOpus)
+	require.NotNil(t, first)
+
+	// a second stream of the same codec would take the same layer, so it is rejected
+	// and the buffer it created is released
+	newCodec, err = mt.AddRelayReceiver(opusRelayTrack(2000))
+	require.Error(t, err)
+	require.False(t, newCodec)
+	require.Same(t, first, mt.Receiver(mime.MimeTypeOpus))
+	require.Nil(t, factory.GetBuffer(2000))
+
+	// re-adding the SSRC of the live stream must not close the buffer it is still reading from
+	_, err = mt.AddRelayReceiver(opusRelayTrack(1000))
+	require.Error(t, err)
+	require.NotNil(t, factory.GetBuffer(1000))
+}
