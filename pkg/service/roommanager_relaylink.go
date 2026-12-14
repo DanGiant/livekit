@@ -163,9 +163,66 @@ func (r *RoomManager) onRelayEnvelope(_ *relaylink.Link, env *fbs.RelayEnvelopeT
 			logger.Warnw("relay: end RelayIn participant failed", err, "room", roomName)
 		}
 
+	case fbs.EnvelopeBodyRoomSnapshot:
+		dto, err := relaylink.DecodeRoomSnapshot(env)
+		if err != nil {
+			logger.Warnw("relay: bad RoomSnapshot", err)
+			return
+		}
+		if err := r.applyRoomSnapshot(ctx, dto); err != nil {
+			logger.Warnw("relay: apply RoomSnapshot failed", err, "room", dto.RoomName)
+		}
+
 	default:
 		// other room-state bodies are handled by later phases
 	}
+}
+
+// onRelayLinkReady runs after the LinkHello handshake, so both sides exchange snapshots of shared rooms.
+func (r *RoomManager) onRelayLinkReady(link *relaylink.Link) {
+	if r == nil || link == nil {
+		return
+	}
+	go r.sendRoomSnapshots(link.RemoteNodeID)
+}
+
+// sendRoomSnapshots sends a RoomSnapshot to remoteNode for every local room shared with it.
+func (r *RoomManager) sendRoomSnapshots(remoteNode livekit.NodeID) {
+	r.lock.RLock()
+	rooms := make([]*rtc.Room, 0, len(r.rooms))
+	for _, room := range r.rooms {
+		rooms = append(rooms, room)
+	}
+	r.lock.RUnlock()
+
+	for _, room := range rooms {
+		remoteRoom, err := room.GetRemoteRoom(remoteNode)
+		if err != nil {
+			continue
+		}
+		if err := remoteRoom.SendRoomSnapshot(); err != nil {
+			// link not ready: the link-ready hook sends the snapshot once it is up
+			logger.Debugw("relay: send RoomSnapshot failed", "err", err, "room", room.Name(), "remoteNode", remoteNode)
+		}
+	}
+}
+
+// applyRoomSnapshot upserts the peer's participants of a shared room. Already-present participants are
+// left as they are, so a repeated snapshot changes nothing.
+func (r *RoomManager) applyRoomSnapshot(ctx context.Context, dto relaylink.RoomSnapshotDTO) error {
+	room, err := r.GetRoomByName(ctx, livekit.RoomName(dto.RoomName))
+	if err != nil {
+		return err
+	}
+	defer room.Release()
+
+	var errs []error
+	for _, info := range dto.Participants {
+		if err := r.joinRelayLinkParticipant(room, info); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // endRelayLinkParticipant removes the RelayIn participant announced by the peer's ParticipantLeave.

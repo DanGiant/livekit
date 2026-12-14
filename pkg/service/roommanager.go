@@ -1028,6 +1028,8 @@ func (r *RoomManager) AddRemoteNodeToRoom(ctx context.Context, roomName livekit.
 	}
 
 	r.ensureRelayLinkAsync(fromNode, relayAddr, roomName)
+	// if the link is already up, the peer learns about this room now; otherwise the link-ready hook sends it
+	go r.sendRoomSnapshots(fromNode)
 
 	if remoteRoom != nil {
 		participants := room.GetLocalParticipants()
@@ -1042,8 +1044,7 @@ func (r *RoomManager) AddRemoteNodeToRoom(ctx context.Context, roomName livekit.
 				"IsDependent", p.IsDependent(), "IsPublisher", p.IsPublisher(),
 				"state", p.State().String())
 
-			if !p.IsRecorder() && !p.IsDependent() &&
-				(p.State() == livekit.ParticipantInfo_JOINED || p.State() == livekit.ParticipantInfo_ACTIVE) {
+			if rtc.ShouldRelayParticipant(p) {
 				remoteRoom.AddParticipant(p.ID())
 			}
 		}

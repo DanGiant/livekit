@@ -359,6 +359,36 @@ func (m *RemoteRoom) participantJoinEnvelope(p types.LocalParticipant) (*fbs.Rel
 	})
 }
 
+// SendRoomSnapshot sends the room's relayable local participants to the peer as a RoomSnapshot.
+// The peer upserts them idempotently, so it is safe to send again when a link is (re)established.
+func (m *RemoteRoom) SendRoomSnapshot() error {
+	var participants []*livekit.ParticipantInfo
+	for _, p := range m.room.GetLocalParticipants() {
+		if ShouldRelayParticipant(p) {
+			participants = append(participants, p.ToProto())
+		}
+	}
+
+	env, err := relaylink.EncodeRoomSnapshot(0, relaylink.RoomSnapshotDTO{
+		RoomName:     string(m.room.Name()),
+		RoomID:       relaylink.RoomID(string(m.room.Name())),
+		Participants: participants,
+	})
+	if err != nil {
+		return err
+	}
+	return m.roomManager.SendRelayEnvelope(m.remoteNodeID, env)
+}
+
+// ShouldRelayParticipant reports whether a local participant is announced to remote nodes.
+// Recorders and dependent (agent/egress) participants stay local.
+func ShouldRelayParticipant(p types.LocalParticipant) bool {
+	if p.IsRecorder() || p.IsDependent() {
+		return false
+	}
+	return p.State() == livekit.ParticipantInfo_JOINED || p.State() == livekit.ParticipantInfo_ACTIVE
+}
+
 // --------------------------------------------------------------------------------------
 
 type RelayingStatus int32

@@ -125,3 +125,35 @@ func TestRemoteRoom_RetriesJoinUntilLinkReady(t *testing.T) {
 	require.Eventually(t, func() bool { return sender.count() == 1 }, 6*time.Second, 20*time.Millisecond)
 	require.Equal(t, fbs.EnvelopeBodyParticipantJoin, sender.at(0).Body.Type)
 }
+
+// The snapshot lists the room's relayable participants only: recorders stay local.
+func TestRemoteRoom_SendRoomSnapshotCarriesRelayableParticipants(t *testing.T) {
+	rm, local := newRemoteRoomForRelayLinkTest(t)
+
+	recorder := NewMockParticipant("recorder", types.CurrentProtocol, false, false)
+	recorder.IsRecorderReturns(true)
+	recorder.ToProtoReturns(&livekit.ParticipantInfo{Sid: string(recorder.ID()), Identity: "recorder"})
+	require.NoError(t, rm.Join(recorder, nil, &ParticipantOptions{AutoSubscribe: false}, nil))
+
+	sender := &fakeRelayEnvelopeSender{}
+	rr := NewRemoteRoom(RemoteRoomParams{
+		Logger:       logger.GetLogger(),
+		RoomManager:  sender,
+		Room:         rm,
+		RemoteNodeID: "ND_remote",
+	})
+	defer rr.Close()
+
+	require.NoError(t, rr.SendRoomSnapshot())
+	require.Equal(t, 1, sender.count())
+
+	snapshot := sender.at(0)
+	require.Equal(t, fbs.EnvelopeBodyRoomSnapshot, snapshot.Body.Type)
+	require.Equal(t, relaylink.RoomID(string(rm.Name())), snapshot.RoomId)
+
+	dto, err := relaylink.DecodeRoomSnapshot(snapshot)
+	require.NoError(t, err)
+	require.Equal(t, string(rm.Name()), dto.RoomName)
+	require.Len(t, dto.Participants, 1)
+	require.Equal(t, string(local.Identity()), dto.Participants[0].Identity)
+}

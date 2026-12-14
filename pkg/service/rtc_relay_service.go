@@ -101,6 +101,7 @@ func NewRTCRelayService(conf config.RtcRelayConfig, node routing.LocalNode, room
 			Logger:      logger.GetLogger(),
 			Keys:        keys,
 			OnEnvelope:  roomManager.onRelayEnvelope,
+			OnReady:     roomManager.onRelayLinkReady,
 		})
 		if err != nil {
 			return nil, err
