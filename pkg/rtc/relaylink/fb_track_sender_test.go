@@ -170,6 +170,8 @@ func TestFbTrackSender_WriteRTPOverLink(t *testing.T) {
 	listenAddr := ln.Addr().String()
 	require.NoError(t, ln.Close())
 
+	// the acceptor's media reader consumes the media connection, so the envelope is observed via OnEnvelope
+	received := make(chan *fbs.RelayEnvelopeT, 4)
 	acceptor, err := NewManager(ManagerParams{
 		LocalNodeID: largeID,
 		Config: config.RelayTCPConfig{
@@ -177,6 +179,9 @@ func TestFbTrackSender_WriteRTPOverLink(t *testing.T) {
 			VideoConnections: 1,
 		},
 		Keys: keys,
+		OnEnvelope: func(_ *Link, env *fbs.RelayEnvelopeT) {
+			received <- env
+		},
 	})
 	require.NoError(t, err)
 	require.NoError(t, acceptor.Start())
@@ -203,10 +208,6 @@ func TestFbTrackSender_WriteRTPOverLink(t *testing.T) {
 		return peer != nil && peer.IsReady()
 	}, 5*time.Second, 10*time.Millisecond)
 
-	peer := acceptor.Get(smallID)
-	mediaConn := peer.Media(0)
-	require.NotNil(t, mediaConn)
-
 	sender, err := NewFbTrackSender(FbTrackSenderParams{
 		Writer:    link,
 		ChannelID: 5,
@@ -223,9 +224,12 @@ func TestFbTrackSender_WriteRTPOverLink(t *testing.T) {
 	}
 	require.NoError(t, sender.WriteRTP(pkt, nil))
 
-	_ = mediaConn.SetReadDeadline(time.Now().Add(5 * time.Second))
-	env, err := ReadEnvelope(mediaConn)
-	require.NoError(t, err)
+	var env *fbs.RelayEnvelopeT
+	select {
+	case env = <-received:
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "MediaRtp not received on media connection")
+	}
 	dto, err := DecodeMediaRtp(env)
 	require.NoError(t, err)
 	require.Equal(t, uint32(5), dto.ChannelID)

@@ -25,7 +25,8 @@ type RelayedTrackParams struct {
 	PublisherIdentity livekit.ParticipantIdentity
 	PublisherVersion  uint32
 	DestNodeID        livekit.NodeID
-	RelayParticipant  *relay.RelayParticipant
+	RelayParticipant  *relay.RelayParticipant // nil for a RelayLink relay, which uses Logger
+	Logger            logger.Logger
 	MediaTrack        types.MediaTrack
 	DownTrack         *sfu.RelayDownTrack
 	LocalTracks       []*relay.LocalTrack
@@ -56,9 +57,13 @@ type RelayedTrack struct {
 }
 
 func NewRelayedTrack(params RelayedTrackParams) *RelayedTrack {
+	l := params.Logger
+	if l == nil {
+		l = params.RelayParticipant.GetLogger()
+	}
 	s := &RelayedTrack{
 		params: params,
-		logger: params.RelayParticipant.GetLogger().WithComponent(sutils.ComponentRelay).WithValues(
+		logger: l.WithComponent(sutils.ComponentRelay).WithValues(
 			"trackID", params.DownTrack.ID(),
 			"destNodeID", params.DownTrack.RelayDestNodeID(),
 			"publisherID", params.PublisherID,

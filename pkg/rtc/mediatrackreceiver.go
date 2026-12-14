@@ -1059,6 +1059,27 @@ func (t *MediaTrackReceiver) GetTrackStats() *livekit.RTPStats {
 // AddRelay add node to current mediaTrack to relay
 func (t *MediaTrackReceiver) AddRelay(rp *relay.RelayParticipant) (types.RelayedTrack, error) {
 	// may return errAlreadyRelayed
+	return t.addRelay(rp.DestNodeID(), rp.GetLogger(), func(wr *WrappedReceiver) (types.RelayedTrack, error) {
+		return t.MediaTrackRelays.AddRelay(rp, wr)
+	})
+}
+
+// AddLinkRelay relays the track to destNodeID over a RelayLink. RTP is written to sender (a MediaRtp
+// writer) instead of a PeerConnection, so no RelayParticipant is needed.
+func (t *MediaTrackReceiver) AddLinkRelay(destNodeID livekit.NodeID, sender sfu.LocalTrackSender, rLogger logger.Logger) (types.RelayedTrack, error) {
+	return t.addRelay(destNodeID, rLogger, func(wr *WrappedReceiver) (types.RelayedTrack, error) {
+		return t.MediaTrackRelays.AddLinkRelay(destNodeID, sender, rLogger, wr)
+	})
+}
+
+// addRelay builds the WrappedReceiver for a new relay and hands it to add. It removes the relay again when the
+// media track was closed while the relay was being added.
+func (t *MediaTrackReceiver) addRelay(
+	destNodeID livekit.NodeID,
+	rLogger logger.Logger,
+	add func(wr *WrappedReceiver) (types.RelayedTrack, error),
+) (types.RelayedTrack, error) {
+	// may return errAlreadyRelayed
 
 	t.lock.RLock()
 	if t.state != mediaTrackReceiverStateOpen {
@@ -1101,7 +1122,7 @@ func (t *MediaTrackReceiver) AddRelay(rp *relay.RelayParticipant) (types.Relayed
 	//	streamId = PackStreamID(t.PublisherID(), t.ID())
 	//}
 
-	tLogger := LoggerWithTrack(rp.GetLogger(), t.ID(), t.params.IsRelayed)
+	tLogger := LoggerWithTrack(rLogger, t.ID(), t.params.IsRelayed)
 	wr := NewWrappedReceiver(WrappedReceiverParams{
 		Receivers:      receivers,
 		TrackID:        t.ID(),
@@ -1111,7 +1132,7 @@ func (t *MediaTrackReceiver) AddRelay(rp *relay.RelayParticipant) (types.Relayed
 		DisableRed:     t.TrackInfo().GetDisableRed() || !t.params.AudioConfig.ActiveREDEncoding,
 	})
 
-	relayedTrack, err := t.MediaTrackRelays.AddRelay(rp, wr)
+	relayedTrack, err := add(wr)
 
 	// media track could have been closed while adding relay to remote node
 	remove := false
@@ -1124,7 +1145,7 @@ func (t *MediaTrackReceiver) AddRelay(rp *relay.RelayParticipant) (types.Relayed
 	t.lock.RUnlock()
 
 	if remove {
-		_ = t.MediaTrackRelays.RemoveRelay(rp.DestNodeID(), isExpectedToResume)
+		_ = t.MediaTrackRelays.RemoveRelay(destNodeID, isExpectedToResume)
 		return nil, ErrNotOpen
 	}
 

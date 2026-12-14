@@ -2643,7 +2643,8 @@ func (p *ParticipantImpl) addMigratedTrack(cid string, ti *livekit.TrackInfo) *M
 	return mt
 }
 
-func (p *ParticipantImpl) addMediaTrack(signalCid string, sdpCid string, ti *livekit.TrackInfo) *MediaTrack {
+// newMediaTrack creates the MediaTrack of a published track, for a signal or a RelayLink publish alike
+func (p *ParticipantImpl) newMediaTrack(signalCid string, sdpCid string, ti *livekit.TrackInfo) *MediaTrack {
 	mt := NewMediaTrack(MediaTrackParams{
 		SignalCid:             signalCid,
 		SdpCid:                sdpCid,
@@ -2663,8 +2664,12 @@ func (p *ParticipantImpl) addMediaTrack(signalCid string, sdpCid string, ti *liv
 		ForwardStats:          p.params.ForwardStats,
 		OnTrackEverSubscribed: p.sendTrackHasBeenSubscribed,
 	}, ti)
-
 	mt.OnSubscribedMaxQualityChange(p.onSubscribedMaxQualityChange)
+	return mt
+}
+
+func (p *ParticipantImpl) addMediaTrack(signalCid string, sdpCid string, ti *livekit.TrackInfo) *MediaTrack {
+	mt := p.newMediaTrack(signalCid, sdpCid, ti)
 
 	// add to published and clean up pending
 	if p.supervisor != nil {

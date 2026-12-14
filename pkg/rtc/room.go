@@ -1293,6 +1293,18 @@ func (r *Room) onTrackPublished(participant types.LocalParticipant, track types.
 	// publish participant update, since track state is changed
 	r.broadcastParticipantState(participant, broadcastOptions{skipSource: true})
 
+	if !participant.IsRemoteRelay() {
+		r.lock.RLock()
+		remoteRooms := make([]*RemoteRoom, 0, len(r.remoteRooms))
+		for _, remoteRoom := range r.remoteRooms {
+			remoteRooms = append(remoteRooms, remoteRoom)
+		}
+		r.lock.RUnlock()
+		for _, remoteRoom := range remoteRooms {
+			remoteRoom.OnTrackPublished(participant.ID())
+		}
+	}
+
 	r.lock.RLock()
 	// subscribe all existing participants to this MediaTrack
 	for _, existingParticipant := range r.participants {

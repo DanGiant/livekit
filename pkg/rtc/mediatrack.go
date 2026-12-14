@@ -44,6 +44,7 @@ import (
 var (
 	errRelayBufferUnavailable   = errors.New("relay: could not create buffer for relayed track")
 	errRelayReceiverUnavailable = errors.New("relay: receiver for relayed track is not a WebRTCReceiver")
+	errUnknownRelayChannel      = errors.New("relay: no receiver for TrackChannel")
 )
 
 // MediaTrack represents a WebRTC track that needs to be forwarded
@@ -53,6 +54,8 @@ type MediaTrack struct {
 	numUpTracks    atomic.Uint32
 	buffer         *buffer.Buffer
 	everSubscribed atomic.Bool
+	// relayBuffers holds the Buffer of each TrackChannel that feeds this track over a RelayLink, by channel ID
+	relayBuffers map[uint32]*buffer.Buffer
 
 	*MediaTrackReceiver
 	*MediaLossProxy
@@ -441,6 +444,9 @@ func (t *MediaTrack) AddReceiver(receiver *webrtc.RTPReceiver, track sfu.TrackRe
 // and the Buffer is bound from the TrackChannel's codec, so relayed RTP is parsed like PeerConnection RTP.
 // It returns true when the receiver for this codec is new.
 func (t *MediaTrack) AddRelayReceiver(track *relaylink.RelayTrackRemote) (bool, error) {
+	if t.params.BufferFactory == nil {
+		return false, errRelayBufferUnavailable
+	}
 	ssrc := uint32(track.SSRC())
 	existing := t.params.BufferFactory.GetBuffer(ssrc) != nil
 	buff, ok := t.params.BufferFactory.GetOrNew(packetio.RTPBufferPacket, ssrc).(*buffer.Buffer)
@@ -509,7 +515,68 @@ func (t *MediaTrack) AddRelayReceiver(track *relaylink.RelayTrackRemote) (bool, 
 		track.Codec().RTPCodecCapability,
 		0,
 	)
+
+	t.lock.Lock()
+	if t.relayBuffers == nil {
+		t.relayBuffers = make(map[uint32]*buffer.Buffer)
+	}
+	t.relayBuffers[track.ChannelID()] = buff
+	t.lock.Unlock()
 	return newCodec, nil
+}
+
+// WriteRelayRTP feeds one RTP packet received as MediaRtp on channelID into the Buffer of that channel.
+// raw is the marshalled RTP packet. The Buffer copies it, so raw may be reused after the call.
+func (t *MediaTrack) WriteRelayRTP(channelID uint32, raw []byte) error {
+	t.lock.RLock()
+	buff := t.relayBuffers[channelID]
+	t.lock.RUnlock()
+	if buff == nil {
+		return errUnknownRelayChannel
+	}
+
+	_, err := buff.Write(raw)
+	return err
+}
+
+// RelayChannels describes the TrackChannels that carry this track to a RelayLink peer, for TrackPublish.
+// The channel carries the primary codec of the track: for RED, that is the Opus stream inside it.
+// alloc returns a new channel ID. It returns nil until the track has a receiver.
+func (t *MediaTrack) RelayChannels(alloc func() uint32) []relaylink.TrackChannelDTO {
+	t.lock.RLock()
+	buff := t.buffer
+	t.lock.RUnlock()
+
+	receiver := primaryRelayReceiver(t.MediaTrackReceiver.Receivers())
+	if buff == nil || receiver == nil {
+		return nil
+	}
+
+	codec := receiver.Codec()
+	return []relaylink.TrackChannelDTO{{
+		ChannelID:        alloc(),
+		MediaConn:        0,
+		SSRC:             buff.GetMediaSSRC(),
+		MimeType:         codec.MimeType,
+		PayloadType:      uint8(codec.PayloadType),
+		ClockRate:        codec.ClockRate,
+		Channels:         codec.Channels,
+		Fmtp:             codec.SDPFmtpLine,
+		HeaderExtensions: receiver.HeaderExtensions(),
+	}}
+}
+
+// primaryRelayReceiver returns the receiver that carries the primary codec, skipping RED.
+func primaryRelayReceiver(receivers []sfu.TrackReceiver) sfu.TrackReceiver {
+	for _, r := range receivers {
+		if r.Mime() != mime.MimeTypeRED {
+			return r
+		}
+	}
+	if len(receivers) > 0 {
+		return receivers[0]
+	}
+	return nil
 }
 
 func (t *MediaTrack) GetConnectionScoreAndQuality() (float32, livekit.ConnectionQuality) {

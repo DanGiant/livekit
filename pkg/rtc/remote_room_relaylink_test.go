@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.uber.org/atomic"
 
 	"github.com/livekit/protocol/livekit"
 	"github.com/livekit/protocol/logger"
@@ -33,9 +34,10 @@ import (
 
 // fakeRelayEnvelopeSender records envelopes sent over the RelayLink and can fail the first N sends.
 type fakeRelayEnvelopeSender struct {
-	lock     sync.Mutex
-	sent     []*fbs.RelayEnvelopeT
-	failNext int
+	lock       sync.Mutex
+	sent       []*fbs.RelayEnvelopeT
+	failNext   int
+	channelSeq atomic.Uint32
 }
 
 func (f *fakeRelayEnvelopeSender) SendRelayEnvelope(_ livekit.NodeID, env *fbs.RelayEnvelopeT) error {
@@ -47,6 +49,17 @@ func (f *fakeRelayEnvelopeSender) SendRelayEnvelope(_ livekit.NodeID, env *fbs.R
 	}
 	f.sent = append(f.sent, env)
 	return nil
+}
+
+// NewRelayTrackSender fails: tests that do not publish tracks never reach it
+func (f *fakeRelayEnvelopeSender) NewRelayTrackSender(
+	livekit.NodeID, uint32, relaylink.TrackChannelDTO,
+) (*relaylink.FbTrackSender, error) {
+	return nil, errors.New("link not ready")
+}
+
+func (f *fakeRelayEnvelopeSender) NextRelayChannelID() uint32 {
+	return uint32(f.channelSeq.Inc())
 }
 
 func (f *fakeRelayEnvelopeSender) count() int {

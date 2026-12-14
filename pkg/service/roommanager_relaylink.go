@@ -32,9 +32,18 @@ import (
 )
 
 var (
-	ErrRelayLinkLocalIdentity = errors.New("relaylink: a local participant already uses this identity")
-	ErrRelayLinkWrongOrigin   = errors.New("relaylink: participant was announced by another node")
+	ErrRelayLinkLocalIdentity  = errors.New("relaylink: a local participant already uses this identity")
+	ErrRelayLinkWrongOrigin    = errors.New("relaylink: participant was announced by another node")
+	ErrRelayTrackUnknownRoom   = errors.New("relaylink: TrackPublish for an unknown room")
+	ErrRelayTrackNoParticipant = errors.New("relaylink: TrackPublish for a participant that is not a RelayIn of the origin node")
 )
+
+// relayRouteKey identifies a TrackChannel: channel IDs are allocated per node, so the origin node is part of the key
+type relayRouteKey struct {
+	origin    livekit.NodeID
+	roomID    uint32
+	channelID uint32
+}
 
 // defaultRelayLinkGracePeriod is how long RelayIns of a node survive a lost RelayLink before they are dropped.
 // The peer re-sends its RoomSnapshot when the link comes back, so a short outage does not lose participants.
@@ -87,6 +96,8 @@ func (r *RoomManager) joinRelayLinkParticipant(room *rtc.Room, origin livekit.No
 	)
 
 	rtcConf := *r.rtcConfig
+	// the RelayIn's tracks are buffered in the room's factory, as for local participants
+	rtcConf.SetBufferFactory(room.GetBufferFactory())
 	participant, err := rtc.NewParticipant(rtc.ParticipantParams{
 		Identity:                identity,
 		Name:                    livekit.ParticipantName(info.Name),
@@ -146,6 +157,31 @@ func (r *RoomManager) SendRelayEnvelope(remoteNode livekit.NodeID, env *fbs.Rela
 	return r.relayLinkManager.Send(remoteNode, env)
 }
 
+// NewRelayTrackSender implements rtc.RemoteRoomManager. The sender writes MediaRtp on the media connection of channel.
+func (r *RoomManager) NewRelayTrackSender(remoteNode livekit.NodeID, roomID uint32, channel relaylink.TrackChannelDTO) (*relaylink.FbTrackSender, error) {
+	if r.relayLinkManager == nil {
+		return nil, relaylink.ErrNoReadyLink
+	}
+	link := r.relayLinkManager.Get(remoteNode)
+	if link == nil || !link.IsReady() {
+		return nil, relaylink.ErrNoReadyLink
+	}
+	return relaylink.NewFbTrackSender(relaylink.FbTrackSenderParams{
+		Writer:    link,
+		ChannelID: channel.ChannelID,
+		MediaConn: int(channel.MediaConn),
+		RoomID:    roomID,
+	})
+}
+
+// NextRelayChannelID implements rtc.RemoteRoomManager
+func (r *RoomManager) NextRelayChannelID() uint32 {
+	if r.relayLinkManager == nil {
+		return 0
+	}
+	return r.relayLinkManager.NextChannelID()
+}
+
 // onRelayEnvelope handles room-scoped application envelopes received over a RelayLink.
 func (r *RoomManager) onRelayEnvelope(link *relaylink.Link, env *fbs.RelayEnvelopeT) {
 	if r == nil {
@@ -194,8 +230,75 @@ func (r *RoomManager) onRelayEnvelope(link *relaylink.Link, env *fbs.RelayEnvelo
 			logger.Warnw("relay: apply RoomSnapshot failed", err, "room", dto.RoomName)
 		}
 
+	case fbs.EnvelopeBodyTrackPublish:
+		dto, err := relaylink.DecodeTrackPublish(env)
+		if err != nil {
+			logger.Warnw("relay: bad TrackPublish", err)
+			return
+		}
+		if err := r.applyTrackPublish(ctx, origin, env.RoomId, dto); err != nil {
+			logger.Warnw("relay: apply TrackPublish failed", err, "participantID", dto.ParticipantSID)
+		}
+
+	case fbs.EnvelopeBodyMediaRtp:
+		dto, err := relaylink.DecodeMediaRtp(env)
+		if err != nil {
+			logger.Debugw("relay: bad MediaRtp", "err", err)
+			return
+		}
+		r.routeMediaRtp(origin, env.RoomId, dto)
+
 	default:
 		// other room-state bodies are handled by later phases
+	}
+}
+
+// applyTrackPublish publishes a track of a RelayIn participant and routes its channels to it. The track is
+// created by the RelayIn participant itself, so the TrackPublish must come from the node that announced it.
+func (r *RoomManager) applyTrackPublish(ctx context.Context, origin livekit.NodeID, roomID uint32, dto relaylink.TrackPublishDTO) error {
+	roomName, ok := r.roomNameForRelayID(roomID)
+	if !ok {
+		return ErrRelayTrackUnknownRoom
+	}
+	room, err := r.GetRoomByName(ctx, roomName)
+	if err != nil {
+		return err
+	}
+	defer room.Release()
+
+	p := room.GetParticipantByID(dto.ParticipantSID)
+	if p == nil || !p.IsRemoteRelay() || r.relayOrigin(p.ID()) != origin {
+		return ErrRelayTrackNoParticipant
+	}
+
+	mt, err := p.AddRelayTrack(dto.Track, dto.Channels)
+	if err != nil {
+		return err
+	}
+
+	keys := make([]relayRouteKey, 0, len(dto.Channels))
+	for _, ch := range dto.Channels {
+		key := relayRouteKey{origin: origin, roomID: roomID, channelID: ch.ChannelID}
+		r.relayRoutes.Store(key, mt)
+		keys = append(keys, key)
+	}
+	mt.AddOnClose(func(_ bool) {
+		for _, key := range keys {
+			r.relayRoutes.CompareAndDelete(key, mt)
+		}
+	})
+	return nil
+}
+
+// routeMediaRtp feeds an RTP packet to the RelayIn track of its channel. A packet of a channel that is not
+// published (yet, or any more) is dropped.
+func (r *RoomManager) routeMediaRtp(origin livekit.NodeID, roomID uint32, dto relaylink.MediaRtpDTO) {
+	v, ok := r.relayRoutes.Load(relayRouteKey{origin: origin, roomID: roomID, channelID: dto.ChannelID})
+	if !ok {
+		return
+	}
+	if err := v.(types.MediaTrack).WriteRelayRTP(dto.ChannelID, dto.RTPPacket); err != nil {
+		logger.Debugw("relay: write MediaRtp failed", "err", err, "channelID", dto.ChannelID)
 	}
 }
 

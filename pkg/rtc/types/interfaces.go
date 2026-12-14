@@ -28,6 +28,7 @@ import (
 	"github.com/livekit/protocol/utils"
 
 	"github.com/livekit/livekit-server/pkg/routing"
+	"github.com/livekit/livekit-server/pkg/rtc/relaylink"
 	"github.com/livekit/livekit-server/pkg/sfu"
 	"github.com/livekit/livekit-server/pkg/sfu/buffer"
 	"github.com/livekit/livekit-server/pkg/sfu/mime"
@@ -322,6 +323,9 @@ type LocalParticipant interface {
 
 	ToProtoWithVersion() (*livekit.ParticipantInfo, utils.TimedVersion)
 
+	// AddRelayTrack publishes a track that arrived over a RelayLink on a relayed participant
+	AddRelayTrack(ti *livekit.TrackInfo, channels []relaylink.TrackChannelDTO) (MediaTrack, error)
+
 	// getters
 	GetTrailer() []byte
 	GetLogger() logger.Logger
@@ -534,7 +538,13 @@ type MediaTrack interface {
 
 	// relays
 	AddRelay(relayParticipant *relay.RelayParticipant) (RelayedTrack, error)
+	// AddLinkRelay relays the track to destNodeID over a RelayLink, writing RTP to sender
+	AddLinkRelay(destNodeID livekit.NodeID, sender sfu.LocalTrackSender, rLogger logger.Logger) (RelayedTrack, error)
 	RemoveRelay(destNodeID livekit.NodeID, isExpectedToResume bool)
+	// RelayChannels describes the RelayLink channels that carry the track, allocating IDs with alloc
+	RelayChannels(alloc func() uint32) []relaylink.TrackChannelDTO
+	// WriteRelayRTP feeds a packet received over a RelayLink channel into the track
+	WriteRelayRTP(channelID uint32, raw []byte) error
 
 	// returns quality information that's appropriate for width & height
 	GetQualityForDimension(width, height uint32) livekit.VideoQuality

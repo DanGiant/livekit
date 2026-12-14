@@ -55,6 +55,7 @@ type Manager struct {
 	conf        config.RelayTCPConfig
 	mediaCount  int
 	log         logger.Logger
+	channelSeq  atomic.Uint64
 
 	serverTLS *tls.Config
 	clientTLS *tls.Config
@@ -175,6 +176,12 @@ func ShouldDial(localNodeID, remoteNodeID livekit.NodeID) bool {
 
 func (m *Manager) MediaCount() int {
 	return m.mediaCount
+}
+
+// NextChannelID allocates a TrackChannel ID for this node. A channel ID identifies a relayed RTP stream on
+// the receiving node together with the sending node, so IDs are never reused. 0 is never returned.
+func (m *Manager) NextChannelID() uint32 {
+	return uint32(m.channelSeq.Inc())
 }
 
 // Start begins accepting TCP(/TLS) connections on conf.Listen.

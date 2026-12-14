@@ -2,20 +2,50 @@
 package typesfakes
 
 import (
-	"github.com/livekit/livekit-server/pkg/rtc/relay"
 	"sync"
 
+	"github.com/livekit/livekit-server/pkg/rtc/relay"
+	"github.com/livekit/livekit-server/pkg/rtc/relaylink"
 	"github.com/livekit/livekit-server/pkg/rtc/types"
 	"github.com/livekit/livekit-server/pkg/sfu"
 	"github.com/livekit/livekit-server/pkg/sfu/mime"
 	"github.com/livekit/protocol/livekit"
+	"github.com/livekit/protocol/logger"
 )
 
 type FakeMediaTrack struct {
+	AddLinkRelayStub        func(livekit.NodeID, sfu.LocalTrackSender, logger.Logger) (types.RelayedTrack, error)
+	addLinkRelayMutex       sync.RWMutex
+	addLinkRelayArgsForCall []struct {
+		arg1 livekit.NodeID
+		arg2 sfu.LocalTrackSender
+		arg3 logger.Logger
+	}
+	addLinkRelayReturns struct {
+		result1 types.RelayedTrack
+		result2 error
+	}
+	addLinkRelayReturnsOnCall map[int]struct {
+		result1 types.RelayedTrack
+		result2 error
+	}
 	AddOnCloseStub        func(func(isExpectedToResume bool))
 	addOnCloseMutex       sync.RWMutex
 	addOnCloseArgsForCall []struct {
 		arg1 func(isExpectedToResume bool)
+	}
+	AddRelayStub        func(*relay.RelayParticipant) (types.RelayedTrack, error)
+	addRelayMutex       sync.RWMutex
+	addRelayArgsForCall []struct {
+		arg1 *relay.RelayParticipant
+	}
+	addRelayReturns struct {
+		result1 types.RelayedTrack
+		result2 error
+	}
+	addRelayReturnsOnCall map[int]struct {
+		result1 types.RelayedTrack
+		result2 error
 	}
 	AddSubscriberStub        func(types.LocalParticipant) (types.SubscribedTrack, error)
 	addSubscriberMutex       sync.RWMutex
@@ -222,6 +252,23 @@ type FakeMediaTrack struct {
 	receiversReturnsOnCall map[int]struct {
 		result1 []sfu.TrackReceiver
 	}
+	RelayChannelsStub        func(func() uint32) []relaylink.TrackChannelDTO
+	relayChannelsMutex       sync.RWMutex
+	relayChannelsArgsForCall []struct {
+		arg1 func() uint32
+	}
+	relayChannelsReturns struct {
+		result1 []relaylink.TrackChannelDTO
+	}
+	relayChannelsReturnsOnCall map[int]struct {
+		result1 []relaylink.TrackChannelDTO
+	}
+	RemoveRelayStub        func(livekit.NodeID, bool)
+	removeRelayMutex       sync.RWMutex
+	removeRelayArgsForCall []struct {
+		arg1 livekit.NodeID
+		arg2 bool
+	}
 	RemoveSubscriberStub        func(livekit.ParticipantID, bool)
 	removeSubscriberMutex       sync.RWMutex
 	removeSubscriberArgsForCall []struct {
@@ -289,8 +336,86 @@ type FakeMediaTrack struct {
 	updateVideoTrackArgsForCall []struct {
 		arg1 *livekit.UpdateLocalVideoTrack
 	}
+	WriteRelayRTPStub        func(uint32, []byte) error
+	writeRelayRTPMutex       sync.RWMutex
+	writeRelayRTPArgsForCall []struct {
+		arg1 uint32
+		arg2 []byte
+	}
+	writeRelayRTPReturns struct {
+		result1 error
+	}
+	writeRelayRTPReturnsOnCall map[int]struct {
+		result1 error
+	}
 	invocations      map[string][][]interface{}
 	invocationsMutex sync.RWMutex
+}
+
+func (fake *FakeMediaTrack) AddLinkRelay(arg1 livekit.NodeID, arg2 sfu.LocalTrackSender, arg3 logger.Logger) (types.RelayedTrack, error) {
+	fake.addLinkRelayMutex.Lock()
+	ret, specificReturn := fake.addLinkRelayReturnsOnCall[len(fake.addLinkRelayArgsForCall)]
+	fake.addLinkRelayArgsForCall = append(fake.addLinkRelayArgsForCall, struct {
+		arg1 livekit.NodeID
+		arg2 sfu.LocalTrackSender
+		arg3 logger.Logger
+	}{arg1, arg2, arg3})
+	stub := fake.AddLinkRelayStub
+	fakeReturns := fake.addLinkRelayReturns
+	fake.recordInvocation("AddLinkRelay", []interface{}{arg1, arg2, arg3})
+	fake.addLinkRelayMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2, arg3)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *FakeMediaTrack) AddLinkRelayCallCount() int {
+	fake.addLinkRelayMutex.RLock()
+	defer fake.addLinkRelayMutex.RUnlock()
+	return len(fake.addLinkRelayArgsForCall)
+}
+
+func (fake *FakeMediaTrack) AddLinkRelayCalls(stub func(livekit.NodeID, sfu.LocalTrackSender, logger.Logger) (types.RelayedTrack, error)) {
+	fake.addLinkRelayMutex.Lock()
+	defer fake.addLinkRelayMutex.Unlock()
+	fake.AddLinkRelayStub = stub
+}
+
+func (fake *FakeMediaTrack) AddLinkRelayArgsForCall(i int) (livekit.NodeID, sfu.LocalTrackSender, logger.Logger) {
+	fake.addLinkRelayMutex.RLock()
+	defer fake.addLinkRelayMutex.RUnlock()
+	argsForCall := fake.addLinkRelayArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
+}
+
+func (fake *FakeMediaTrack) AddLinkRelayReturns(result1 types.RelayedTrack, result2 error) {
+	fake.addLinkRelayMutex.Lock()
+	defer fake.addLinkRelayMutex.Unlock()
+	fake.AddLinkRelayStub = nil
+	fake.addLinkRelayReturns = struct {
+		result1 types.RelayedTrack
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeMediaTrack) AddLinkRelayReturnsOnCall(i int, result1 types.RelayedTrack, result2 error) {
+	fake.addLinkRelayMutex.Lock()
+	defer fake.addLinkRelayMutex.Unlock()
+	fake.AddLinkRelayStub = nil
+	if fake.addLinkRelayReturnsOnCall == nil {
+		fake.addLinkRelayReturnsOnCall = make(map[int]struct {
+			result1 types.RelayedTrack
+			result2 error
+		})
+	}
+	fake.addLinkRelayReturnsOnCall[i] = struct {
+		result1 types.RelayedTrack
+		result2 error
+	}{result1, result2}
 }
 
 func (fake *FakeMediaTrack) AddOnClose(arg1 func(isExpectedToResume bool)) {
@@ -325,6 +450,70 @@ func (fake *FakeMediaTrack) AddOnCloseArgsForCall(i int) func(isExpectedToResume
 	return argsForCall.arg1
 }
 
+func (fake *FakeMediaTrack) AddRelay(arg1 *relay.RelayParticipant) (types.RelayedTrack, error) {
+	fake.addRelayMutex.Lock()
+	ret, specificReturn := fake.addRelayReturnsOnCall[len(fake.addRelayArgsForCall)]
+	fake.addRelayArgsForCall = append(fake.addRelayArgsForCall, struct {
+		arg1 *relay.RelayParticipant
+	}{arg1})
+	stub := fake.AddRelayStub
+	fakeReturns := fake.addRelayReturns
+	fake.recordInvocation("AddRelay", []interface{}{arg1})
+	fake.addRelayMutex.Unlock()
+	if stub != nil {
+		return stub(arg1)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *FakeMediaTrack) AddRelayCallCount() int {
+	fake.addRelayMutex.RLock()
+	defer fake.addRelayMutex.RUnlock()
+	return len(fake.addRelayArgsForCall)
+}
+
+func (fake *FakeMediaTrack) AddRelayCalls(stub func(*relay.RelayParticipant) (types.RelayedTrack, error)) {
+	fake.addRelayMutex.Lock()
+	defer fake.addRelayMutex.Unlock()
+	fake.AddRelayStub = stub
+}
+
+func (fake *FakeMediaTrack) AddRelayArgsForCall(i int) *relay.RelayParticipant {
+	fake.addRelayMutex.RLock()
+	defer fake.addRelayMutex.RUnlock()
+	argsForCall := fake.addRelayArgsForCall[i]
+	return argsForCall.arg1
+}
+
+func (fake *FakeMediaTrack) AddRelayReturns(result1 types.RelayedTrack, result2 error) {
+	fake.addRelayMutex.Lock()
+	defer fake.addRelayMutex.Unlock()
+	fake.AddRelayStub = nil
+	fake.addRelayReturns = struct {
+		result1 types.RelayedTrack
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeMediaTrack) AddRelayReturnsOnCall(i int, result1 types.RelayedTrack, result2 error) {
+	fake.addRelayMutex.Lock()
+	defer fake.addRelayMutex.Unlock()
+	fake.AddRelayStub = nil
+	if fake.addRelayReturnsOnCall == nil {
+		fake.addRelayReturnsOnCall = make(map[int]struct {
+			result1 types.RelayedTrack
+			result2 error
+		})
+	}
+	fake.addRelayReturnsOnCall[i] = struct {
+		result1 types.RelayedTrack
+		result2 error
+	}{result1, result2}
+}
+
 func (fake *FakeMediaTrack) AddSubscriber(arg1 types.LocalParticipant) (types.SubscribedTrack, error) {
 	fake.addSubscriberMutex.Lock()
 	ret, specificReturn := fake.addSubscriberReturnsOnCall[len(fake.addSubscriberArgsForCall)]
@@ -342,10 +531,6 @@ func (fake *FakeMediaTrack) AddSubscriber(arg1 types.LocalParticipant) (types.Su
 		return ret.result1, ret.result2
 	}
 	return fakeReturns.result1, fakeReturns.result2
-}
-
-func (fake *FakeMediaTrack) AddRelay(arg1 *relay.RelayParticipant) (types.RelayedTrack, error) {
-	return nil, nil
 }
 
 func (fake *FakeMediaTrack) AddSubscriberCallCount() int {
@@ -1412,6 +1597,100 @@ func (fake *FakeMediaTrack) ReceiversReturnsOnCall(i int, result1 []sfu.TrackRec
 	}{result1}
 }
 
+func (fake *FakeMediaTrack) RelayChannels(arg1 func() uint32) []relaylink.TrackChannelDTO {
+	fake.relayChannelsMutex.Lock()
+	ret, specificReturn := fake.relayChannelsReturnsOnCall[len(fake.relayChannelsArgsForCall)]
+	fake.relayChannelsArgsForCall = append(fake.relayChannelsArgsForCall, struct {
+		arg1 func() uint32
+	}{arg1})
+	stub := fake.RelayChannelsStub
+	fakeReturns := fake.relayChannelsReturns
+	fake.recordInvocation("RelayChannels", []interface{}{arg1})
+	fake.relayChannelsMutex.Unlock()
+	if stub != nil {
+		return stub(arg1)
+	}
+	if specificReturn {
+		return ret.result1
+	}
+	return fakeReturns.result1
+}
+
+func (fake *FakeMediaTrack) RelayChannelsCallCount() int {
+	fake.relayChannelsMutex.RLock()
+	defer fake.relayChannelsMutex.RUnlock()
+	return len(fake.relayChannelsArgsForCall)
+}
+
+func (fake *FakeMediaTrack) RelayChannelsCalls(stub func(func() uint32) []relaylink.TrackChannelDTO) {
+	fake.relayChannelsMutex.Lock()
+	defer fake.relayChannelsMutex.Unlock()
+	fake.RelayChannelsStub = stub
+}
+
+func (fake *FakeMediaTrack) RelayChannelsArgsForCall(i int) func() uint32 {
+	fake.relayChannelsMutex.RLock()
+	defer fake.relayChannelsMutex.RUnlock()
+	argsForCall := fake.relayChannelsArgsForCall[i]
+	return argsForCall.arg1
+}
+
+func (fake *FakeMediaTrack) RelayChannelsReturns(result1 []relaylink.TrackChannelDTO) {
+	fake.relayChannelsMutex.Lock()
+	defer fake.relayChannelsMutex.Unlock()
+	fake.RelayChannelsStub = nil
+	fake.relayChannelsReturns = struct {
+		result1 []relaylink.TrackChannelDTO
+	}{result1}
+}
+
+func (fake *FakeMediaTrack) RelayChannelsReturnsOnCall(i int, result1 []relaylink.TrackChannelDTO) {
+	fake.relayChannelsMutex.Lock()
+	defer fake.relayChannelsMutex.Unlock()
+	fake.RelayChannelsStub = nil
+	if fake.relayChannelsReturnsOnCall == nil {
+		fake.relayChannelsReturnsOnCall = make(map[int]struct {
+			result1 []relaylink.TrackChannelDTO
+		})
+	}
+	fake.relayChannelsReturnsOnCall[i] = struct {
+		result1 []relaylink.TrackChannelDTO
+	}{result1}
+}
+
+func (fake *FakeMediaTrack) RemoveRelay(arg1 livekit.NodeID, arg2 bool) {
+	fake.removeRelayMutex.Lock()
+	fake.removeRelayArgsForCall = append(fake.removeRelayArgsForCall, struct {
+		arg1 livekit.NodeID
+		arg2 bool
+	}{arg1, arg2})
+	stub := fake.RemoveRelayStub
+	fake.recordInvocation("RemoveRelay", []interface{}{arg1, arg2})
+	fake.removeRelayMutex.Unlock()
+	if stub != nil {
+		fake.RemoveRelayStub(arg1, arg2)
+	}
+}
+
+func (fake *FakeMediaTrack) RemoveRelayCallCount() int {
+	fake.removeRelayMutex.RLock()
+	defer fake.removeRelayMutex.RUnlock()
+	return len(fake.removeRelayArgsForCall)
+}
+
+func (fake *FakeMediaTrack) RemoveRelayCalls(stub func(livekit.NodeID, bool)) {
+	fake.removeRelayMutex.Lock()
+	defer fake.removeRelayMutex.Unlock()
+	fake.RemoveRelayStub = stub
+}
+
+func (fake *FakeMediaTrack) RemoveRelayArgsForCall(i int) (livekit.NodeID, bool) {
+	fake.removeRelayMutex.RLock()
+	defer fake.removeRelayMutex.RUnlock()
+	argsForCall := fake.removeRelayArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
 func (fake *FakeMediaTrack) RemoveSubscriber(arg1 livekit.ParticipantID, arg2 bool) {
 	fake.removeSubscriberMutex.Lock()
 	fake.removeSubscriberArgsForCall = append(fake.removeSubscriberArgsForCall, struct {
@@ -1425,11 +1704,6 @@ func (fake *FakeMediaTrack) RemoveSubscriber(arg1 livekit.ParticipantID, arg2 bo
 		fake.RemoveSubscriberStub(arg1, arg2)
 	}
 }
-
-func (fake *FakeMediaTrack) RemoveRelay(arg1 livekit.NodeID, arg2 bool) {
-
-}
-
 
 func (fake *FakeMediaTrack) RemoveSubscriberCallCount() int {
 	fake.removeSubscriberMutex.RLock()
@@ -1803,11 +2077,82 @@ func (fake *FakeMediaTrack) UpdateVideoTrackArgsForCall(i int) *livekit.UpdateLo
 	return argsForCall.arg1
 }
 
+func (fake *FakeMediaTrack) WriteRelayRTP(arg1 uint32, arg2 []byte) error {
+	var arg2Copy []byte
+	if arg2 != nil {
+		arg2Copy = make([]byte, len(arg2))
+		copy(arg2Copy, arg2)
+	}
+	fake.writeRelayRTPMutex.Lock()
+	ret, specificReturn := fake.writeRelayRTPReturnsOnCall[len(fake.writeRelayRTPArgsForCall)]
+	fake.writeRelayRTPArgsForCall = append(fake.writeRelayRTPArgsForCall, struct {
+		arg1 uint32
+		arg2 []byte
+	}{arg1, arg2Copy})
+	stub := fake.WriteRelayRTPStub
+	fakeReturns := fake.writeRelayRTPReturns
+	fake.recordInvocation("WriteRelayRTP", []interface{}{arg1, arg2Copy})
+	fake.writeRelayRTPMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1
+	}
+	return fakeReturns.result1
+}
+
+func (fake *FakeMediaTrack) WriteRelayRTPCallCount() int {
+	fake.writeRelayRTPMutex.RLock()
+	defer fake.writeRelayRTPMutex.RUnlock()
+	return len(fake.writeRelayRTPArgsForCall)
+}
+
+func (fake *FakeMediaTrack) WriteRelayRTPCalls(stub func(uint32, []byte) error) {
+	fake.writeRelayRTPMutex.Lock()
+	defer fake.writeRelayRTPMutex.Unlock()
+	fake.WriteRelayRTPStub = stub
+}
+
+func (fake *FakeMediaTrack) WriteRelayRTPArgsForCall(i int) (uint32, []byte) {
+	fake.writeRelayRTPMutex.RLock()
+	defer fake.writeRelayRTPMutex.RUnlock()
+	argsForCall := fake.writeRelayRTPArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *FakeMediaTrack) WriteRelayRTPReturns(result1 error) {
+	fake.writeRelayRTPMutex.Lock()
+	defer fake.writeRelayRTPMutex.Unlock()
+	fake.WriteRelayRTPStub = nil
+	fake.writeRelayRTPReturns = struct {
+		result1 error
+	}{result1}
+}
+
+func (fake *FakeMediaTrack) WriteRelayRTPReturnsOnCall(i int, result1 error) {
+	fake.writeRelayRTPMutex.Lock()
+	defer fake.writeRelayRTPMutex.Unlock()
+	fake.WriteRelayRTPStub = nil
+	if fake.writeRelayRTPReturnsOnCall == nil {
+		fake.writeRelayRTPReturnsOnCall = make(map[int]struct {
+			result1 error
+		})
+	}
+	fake.writeRelayRTPReturnsOnCall[i] = struct {
+		result1 error
+	}{result1}
+}
+
 func (fake *FakeMediaTrack) Invocations() map[string][][]interface{} {
 	fake.invocationsMutex.RLock()
 	defer fake.invocationsMutex.RUnlock()
+	fake.addLinkRelayMutex.RLock()
+	defer fake.addLinkRelayMutex.RUnlock()
 	fake.addOnCloseMutex.RLock()
 	defer fake.addOnCloseMutex.RUnlock()
+	fake.addRelayMutex.RLock()
+	defer fake.addRelayMutex.RUnlock()
 	fake.addSubscriberMutex.RLock()
 	defer fake.addSubscriberMutex.RUnlock()
 	fake.clearAllReceiversMutex.RLock()
@@ -1850,6 +2195,10 @@ func (fake *FakeMediaTrack) Invocations() map[string][][]interface{} {
 	defer fake.publisherVersionMutex.RUnlock()
 	fake.receiversMutex.RLock()
 	defer fake.receiversMutex.RUnlock()
+	fake.relayChannelsMutex.RLock()
+	defer fake.relayChannelsMutex.RUnlock()
+	fake.removeRelayMutex.RLock()
+	defer fake.removeRelayMutex.RUnlock()
 	fake.removeSubscriberMutex.RLock()
 	defer fake.removeSubscriberMutex.RUnlock()
 	fake.revokeDisallowedSubscribersMutex.RLock()
@@ -1868,6 +2217,8 @@ func (fake *FakeMediaTrack) Invocations() map[string][][]interface{} {
 	defer fake.updateTrackInfoMutex.RUnlock()
 	fake.updateVideoTrackMutex.RLock()
 	defer fake.updateVideoTrackMutex.RUnlock()
+	fake.writeRelayRTPMutex.RLock()
+	defer fake.writeRelayRTPMutex.RUnlock()
 	copiedInvocations := map[string][][]interface{}{}
 	for key, value := range fake.invocations {
 		copiedInvocations[key] = value

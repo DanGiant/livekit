@@ -22,6 +22,11 @@ type RemoteRoomManager interface {
 	// SendRelayEnvelope delivers a room-scoped FlatBuffer envelope to remoteNode over its RelayLink.
 	// It fails while the link is not ready, and the reconcile loop retries.
 	SendRelayEnvelope(remoteNode livekit.NodeID, env *fbs.RelayEnvelopeT) error
+	// NewRelayTrackSender returns an unbound sender that writes the RTP of channel to remoteNode as MediaRtp.
+	// It fails while the RelayLink to remoteNode is not ready.
+	NewRelayTrackSender(remoteNode livekit.NodeID, roomID uint32, channel relaylink.TrackChannelDTO) (*relaylink.FbTrackSender, error)
+	// NextRelayChannelID allocates a TrackChannel ID for this node
+	NextRelayChannelID() uint32
 }
 
 // --------------------------------------------------------------------------------------
@@ -121,6 +126,12 @@ func (m *RemoteRoom) AddParticipant(participantID livekit.ParticipantID) {
 	}
 
 	// always reconcile, since SubscribeToTrack could be called when the track is ready
+	m.queueReconcile(participantID)
+}
+
+// OnTrackPublished is called when a local participant publishes a track. An ACTIVE relay of that participant
+// relays the track too; the reconcile loop does it.
+func (m *RemoteRoom) OnTrackPublished(participantID livekit.ParticipantID) {
 	m.queueReconcile(participantID)
 }
 
@@ -260,7 +271,7 @@ func (m *RemoteRoom) reconcileParticipantRelayings() {
 	var needsToReconcile []*participantRelaying
 	m.lock.RLock()
 	for _, relaying := range m.participantRelayings {
-		if relaying.needsBeginRelay() || relaying.needsEndRelay() || relaying.needsCleanup() {
+		if relaying.needsBeginRelay() || relaying.needsEndRelay() || relaying.needsCleanup() || relaying.needsTrackSync() {
 			needsToReconcile = append(needsToReconcile, relaying)
 		}
 	}
@@ -316,6 +327,9 @@ func (m *RemoteRoom) reconcileParticipantRelaying(r *participantRelaying) {
 		r.relayed = true
 		r.state = RelayingStatus_ACTIVE
 		r.lock.Unlock()
+
+		// the peer has the participant now, its tracks follow the ParticipantJoin on the control connection
+		m.syncTrackRelays(r)
 		return
 	}
 
@@ -324,6 +338,7 @@ func (m *RemoteRoom) reconcileParticipantRelaying(r *participantRelaying) {
 		r.state = RelayingStatus_ENDING
 		r.lock.Unlock()
 
+		m.closeTrackRelays(r)
 		go func() {
 			m.sendParticipantLeave(r.participantID)
 
@@ -334,6 +349,10 @@ func (m *RemoteRoom) reconcileParticipantRelaying(r *participantRelaying) {
 			r.lock.Unlock()
 		}()
 		return
+	}
+
+	if r.needsTrackSync() {
+		m.syncTrackRelays(r)
 	}
 
 	m.lock.Lock()
@@ -375,8 +394,95 @@ func (m *RemoteRoom) leaveRelayedParticipants() {
 		if !r.beginEnd() {
 			continue
 		}
+		m.closeTrackRelays(r)
 		m.sendParticipantLeave(r.participantID)
 		r.finishEnd()
+	}
+}
+
+// syncTrackRelays relays every published track of an ACTIVE participant that is not relayed yet.
+// It is idempotent, and it runs again on each reconcile tick, so a track waiting for its receiver or for the
+// link to become ready is picked up later.
+func (m *RemoteRoom) syncTrackRelays(r *participantRelaying) {
+	r.lock.RLock()
+	participant := r.participant
+	active := r.state == RelayingStatus_ACTIVE && r.desired
+	r.lock.RUnlock()
+	if !active || participant == nil {
+		return
+	}
+
+	for _, track := range participant.GetPublishedTracks() {
+		m.relayTrack(r, participant, track)
+	}
+}
+
+// relayTrack announces a track to the peer with TrackPublish, then starts writing its RTP as MediaRtp.
+// Only audio is relayed for now: video needs the keyframe path first.
+func (m *RemoteRoom) relayTrack(r *participantRelaying, participant types.LocalParticipant, track types.MediaTrack) {
+	if track.Kind() != livekit.TrackType_AUDIO {
+		return
+	}
+
+	r.lock.RLock()
+	_, relayed := r.tracks[track.ID()]
+	r.lock.RUnlock()
+	if relayed {
+		return
+	}
+
+	roomID := relaylink.RoomID(string(m.room.Name()))
+	channels := track.RelayChannels(m.roomManager.NextRelayChannelID)
+	if len(channels) == 0 {
+		// no receiver yet, the next reconcile tick retries
+		return
+	}
+
+	sender, err := m.roomManager.NewRelayTrackSender(m.remoteNodeID, roomID, channels[0])
+	if err != nil {
+		r.logger.Debugw("relay track sender not ready, will retry", "err", err, "trackID", track.ID(),
+			"remoteNodeID", m.remoteNodeID)
+		return
+	}
+
+	// the peer learns the track before its media: TrackPublish goes out first, the sender is bound after it
+	env := relaylink.EncodeTrackPublish(0, relaylink.TrackPublishDTO{
+		RoomID:         roomID,
+		ParticipantSID: participant.ID(),
+		Track:          track.ToProto(),
+		Channels:       channels,
+	})
+	if err := m.roomManager.SendRelayEnvelope(m.remoteNodeID, env); err != nil {
+		sender.Close()
+		r.logger.Debugw("send track publish failed, will retry", "err", err, "trackID", track.ID(),
+			"remoteNodeID", m.remoteNodeID)
+		return
+	}
+
+	relayedTrack, err := track.AddLinkRelay(m.remoteNodeID, sender, r.logger)
+	if err != nil {
+		sender.Close()
+		r.logger.Warnw("add link relay failed", err, "trackID", track.ID(), "remoteNodeID", m.remoteNodeID)
+		return
+	}
+	sender.SetBound(true)
+
+	r.lock.Lock()
+	r.tracks[track.ID()] = relayedTrack
+	r.lock.Unlock()
+	r.logger.Debugw("track relayed over relay link", "trackID", track.ID(), "remoteNodeID", m.remoteNodeID,
+		"channelID", channels[0].ChannelID)
+}
+
+// closeTrackRelays stops the RTP of every track relayed for r. The peer drops the tracks with the ParticipantLeave.
+func (m *RemoteRoom) closeTrackRelays(r *participantRelaying) {
+	r.lock.Lock()
+	tracks := r.tracks
+	r.tracks = make(map[livekit.TrackID]types.RelayedTrack)
+	r.lock.Unlock()
+
+	for _, relayedTrack := range tracks {
+		relayedTrack.MediaTrack().RemoveRelay(m.remoteNodeID, false)
 	}
 }
 
@@ -410,9 +516,9 @@ func (m *RemoteRoom) SendRoomSnapshot() error {
 }
 
 // ShouldRelayParticipant reports whether a local participant is announced to remote nodes.
-// Recorders and dependent (agent/egress) participants stay local.
+// RelayIn, recorder, and dependent (agent/egress) participants stay local.
 func ShouldRelayParticipant(p types.LocalParticipant) bool {
-	if p.IsRecorder() || p.IsDependent() {
+	if p.IsRemoteRelay() || p.IsRecorder() || p.IsDependent() {
 		return false
 	}
 	return p.State() == livekit.ParticipantInfo_JOINED || p.State() == livekit.ParticipantInfo_ACTIVE
@@ -444,6 +550,8 @@ type participantRelaying struct {
 	// relayed is true once ParticipantJoin was accepted by the link and no ParticipantLeave was sent yet
 	relayed bool
 	state   RelayingStatus
+	// tracks are the tracks of participant relayed over the link, by track ID
+	tracks map[livekit.TrackID]types.RelayedTrack
 
 	relayStartedAt atomic.Pointer[time.Time]
 	relayAt        atomic.Pointer[time.Time]
@@ -454,6 +562,7 @@ func newParticipantRelaying(participantID livekit.ParticipantID, destNodeID live
 		participantID: participantID,
 		destNodeID:    destNodeID,
 		logger:        l,
+		tracks:        make(map[livekit.TrackID]types.RelayedTrack),
 	}
 	t := time.Now()
 	s.relayAt.Store(&t)
@@ -577,6 +686,13 @@ func (r *participantRelaying) needsEndRelay() bool {
 	r.lock.RLock()
 	defer r.lock.RUnlock()
 	return !r.desired && r.relayed && r.state == RelayingStatus_ACTIVE
+}
+
+// needsTrackSync reports whether an ACTIVE participant may have published tracks to relay
+func (r *participantRelaying) needsTrackSync() bool {
+	r.lock.RLock()
+	defer r.lock.RUnlock()
+	return r.desired && r.state == RelayingStatus_ACTIVE
 }
 
 func (r *participantRelaying) needsCleanup() bool {

@@ -209,6 +209,11 @@ func (m *Manager) runControlLoop(link *Link) error {
 	go func() {
 		errCh <- m.readControlLoop(link)
 	}()
+	// media connections carry MediaRtp (and any other application envelope), read on their own goroutines.
+	// They end when the link closes its sockets.
+	for i := 0; i < link.MediaCount(); i++ {
+		go m.readMediaLoop(link, i)
+	}
 
 	ticker := time.NewTicker(m.heartbeatInterval)
 	defer ticker.Stop()
@@ -238,6 +243,27 @@ func (m *Manager) runControlLoop(link *Link) error {
 			if err := link.WriteControl(env); err != nil {
 				return err
 			}
+		}
+	}
+}
+
+// readMediaLoop delivers the envelopes of one media connection. Liveness is judged on the control connection,
+// so a read error here only ends this reader.
+func (m *Manager) readMediaLoop(link *Link, index int) {
+	conn := link.Media(index)
+	if conn == nil {
+		return
+	}
+	for {
+		env, err := ReadEnvelope(conn)
+		if err != nil {
+			return
+		}
+		if env.Body == nil {
+			continue
+		}
+		if m.onEnvelope != nil {
+			m.onEnvelope(link, env)
 		}
 	}
 }

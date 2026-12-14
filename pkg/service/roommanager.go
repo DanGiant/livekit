@@ -84,6 +84,8 @@ type RoomManager struct {
 	bus               psrpc.MessageBus
 	relaySignalClient *CloudRelaySignalClient
 	relayLinkManager  *relaylink.Manager
+	// relayRoutes maps a TrackChannel of an incoming RelayLink to the RelayIn track it feeds (relayRouteKey → types.MediaTrack)
+	relayRoutes sync.Map
 	// node that announced each RelayIn participant, keyed by participant SID
 	relayOriginsLock sync.Mutex
 	relayOrigins     map[livekit.ParticipantID]livekit.NodeID

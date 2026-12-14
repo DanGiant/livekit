@@ -22,10 +22,68 @@ import (
 
 	"github.com/livekit/protocol/livekit"
 
+	"github.com/livekit/livekit-server/pkg/rtc/relaylink"
 	"github.com/livekit/livekit-server/pkg/rtc/types"
 )
 
-var ErrNoPeerConnection = errors.New("participant: RelayLink transport has no PeerConnection")
+var (
+	ErrNoPeerConnection         = errors.New("participant: RelayLink transport has no PeerConnection")
+	ErrRelayTrackNotRelayIn     = errors.New("participant: AddRelayTrack on a participant that is not a RelayIn")
+	ErrRelayTrackWithoutChannel = errors.New("participant: AddRelayTrack without a TrackChannel")
+)
+
+// AddRelayTrack publishes a track that a peer node announced with TrackPublish. It only applies to a RelayIn
+// participant. Each channel is fed by WriteRelayRTP, so the track has no signal request and no PeerConnection.
+// Subscribers of the room are subscribed to it like any other published track.
+func (p *ParticipantImpl) AddRelayTrack(ti *livekit.TrackInfo, channels []relaylink.TrackChannelDTO) (types.MediaTrack, error) {
+	if !p.IsRemoteRelay() {
+		return nil, ErrRelayTrackNotRelayIn
+	}
+	if ti == nil || len(channels) == 0 {
+		return nil, ErrRelayTrackWithoutChannel
+	}
+
+	mt := p.newMediaTrack("", "", ti)
+	kind := webrtc.RTPCodecTypeAudio
+	if ti.Type == livekit.TrackType_VIDEO {
+		kind = webrtc.RTPCodecTypeVideo
+	}
+	// receivers first: a track is published only once it can receive media
+	for _, ch := range channels {
+		track := relaylink.NewRelayTrackRemote(relaylink.RelayTrackRemoteParams{
+			TrackID:  ti.Sid,
+			StreamID: string(p.ID()),
+			Kind:     kind,
+			Channel:  ch,
+		})
+		if _, err := mt.AddRelayReceiver(track); err != nil {
+			p.pubLogger.Warnw("add relay receiver failed", err, "trackID", ti.Sid, "channelID", ch.ChannelID)
+			mt.Close(false)
+			return nil, err
+		}
+	}
+
+	trackID := livekit.TrackID(ti.Sid)
+	if p.supervisor != nil {
+		p.supervisor.SetPublishedTrack(trackID, mt)
+	}
+	p.UpTrackManager.AddPublishedTrack(mt)
+	mt.AddOnClose(func(_ bool) {
+		if p.supervisor != nil {
+			p.supervisor.ClearPublishedTrack(trackID, mt)
+		}
+		p.dirty.Store(true)
+		if onTrackUnpublished := p.getOnTrackUnpublished(); onTrackUnpublished != nil {
+			onTrackUnpublished(p, mt)
+		}
+	})
+
+	p.dirty.Store(true)
+	if onTrackPublished := p.getOnTrackPublished(); onTrackPublished != nil {
+		onTrackPublished(p, mt)
+	}
+	return mt, nil
+}
 
 // IsRelayLinkTransport reports whether this participant uses TCP FlatBuffer cascading
 // instead of a WebRTC PeerConnection / TransportManager.
@@ -134,4 +192,3 @@ func (p *ParticipantImpl) GetICEConfig() *livekit.ICEConfig {
 	}
 	return p.TransportManager.GetICEConfig()
 }
-

@@ -1,0 +1,210 @@
+// Copyright 2025 LiveKit, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package service
+
+import (
+	"testing"
+	"time"
+
+	"github.com/pion/rtp"
+	"github.com/pion/webrtc/v4"
+	"github.com/stretchr/testify/require"
+
+	"github.com/livekit/protocol/livekit"
+
+	"github.com/livekit/livekit-server/pkg/rtc/relaylink"
+	"github.com/livekit/livekit-server/pkg/rtc/relaylink/fbs"
+	"github.com/livekit/livekit-server/pkg/rtc/types"
+)
+
+// trackStatsOf reads the RTP counters of a published track
+func trackStatsOf(track types.MediaTrack) *livekit.RTPStats {
+	withStats, ok := track.(interface{ GetTrackStats() *livekit.RTPStats })
+	if !ok {
+		return nil
+	}
+	return withStats.GetTrackStats()
+}
+
+// Node A announces its audio track with TrackPublish and streams RTP on the channel. Node B creates the track on
+// the RelayIn of A and feeds the RTP into it. A TrackPublish for a participant that is not a RelayIn of the
+// sending node is refused.
+func TestRelayLinkTrackPublish_AudioReachesRelayIn(t *testing.T) {
+	a := newRelayTestNode(t, "alice")
+	b := newRelayTestNode(t, "bob")
+	connectRelayTestNodes(t, a, b)
+
+	roomID := relaylink.RoomID(string(relayIntegrationRoomName))
+	channel := relaylink.TrackChannelDTO{
+		ChannelID:   a.rm.NextRelayChannelID(),
+		MediaConn:   0,
+		SSRC:        4321,
+		MimeType:    webrtc.MimeTypeOpus,
+		PayloadType: 111,
+		ClockRate:   48000,
+		Channels:    2,
+	}
+	track := &livekit.TrackInfo{
+		Sid:      "TR_mic",
+		Name:     "mic",
+		Type:     livekit.TrackType_AUDIO,
+		Source:   livekit.TrackSource_MICROPHONE,
+		MimeType: webrtc.MimeTypeOpus,
+	}
+
+	// a local participant of B is not a RelayIn of A: the publish is refused
+	bogus := relaylink.EncodeTrackPublish(0, relaylink.TrackPublishDTO{
+		RoomID:         roomID,
+		ParticipantSID: b.local.ID(),
+		Track:          track,
+		Channels:       []relaylink.TrackChannelDTO{channel},
+	})
+	require.NoError(t, a.rm.SendRelayEnvelope(b.node.NodeID(), bogus))
+
+	publish := relaylink.EncodeTrackPublish(0, relaylink.TrackPublishDTO{
+		RoomID:         roomID,
+		ParticipantSID: a.local.ID(),
+		Track:          track,
+		Channels:       []relaylink.TrackChannelDTO{channel},
+	})
+	require.NoError(t, a.rm.SendRelayEnvelope(b.node.NodeID(), publish))
+
+	var relayIn types.LocalParticipant
+	require.Eventually(t, func() bool {
+		relayIn = b.room.GetParticipantByID(a.local.ID())
+		return relayIn != nil && len(relayIn.GetPublishedTracks()) == 1
+	}, 10*time.Second, 20*time.Millisecond)
+	require.Empty(t, b.room.GetParticipantByID(b.local.ID()).GetPublishedTracks())
+
+	relayed := relayIn.GetPublishedTracks()[0]
+	require.Equal(t, livekit.TrackID("TR_mic"), relayed.ID())
+	require.Equal(t, livekit.TrackType_AUDIO, relayed.Kind())
+
+	// A's sender writes the RTP of the channel as MediaRtp on the link to B
+	sender, err := a.rm.NewRelayTrackSender(b.node.NodeID(), roomID, channel)
+	require.NoError(t, err)
+	sender.SetBound(true)
+	const numPackets = 5
+	for seq := uint16(1); seq <= numPackets; seq++ {
+		require.NoError(t, sender.WriteRTP(&rtp.Packet{
+			Header: rtp.Header{
+				Version:        2,
+				PayloadType:    111,
+				SequenceNumber: seq,
+				Timestamp:      uint32(seq) * 960,
+				SSRC:           4321,
+			},
+			Payload: []byte{1, 2, 3},
+		}, nil))
+	}
+
+	require.Eventually(t, func() bool {
+		stats := trackStatsOf(relayed)
+		return stats != nil && stats.Packets >= numPackets
+	}, 10*time.Second, 20*time.Millisecond)
+}
+
+// Three nodes in a full mesh (A<->B, B<->C, A<->C): each node sees 1 local participant and 2 RelayIns
+// whose origins point strictly to their source nodes. When A relays an audio track to B and C, neither
+// B nor C re-relays that RelayIn track back to A or to each other.
+func TestRelayLinkFullMesh_ThreeNodesNoReRelayLoop(t *testing.T) {
+	a := newRelayTestNode(t, "alice")
+	b := newRelayTestNode(t, "bob")
+	c := newRelayTestNode(t, "carol")
+
+	connectRelayTestNodes(t, a, b)
+	connectRelayTestNodes(t, b, c)
+	connectRelayTestNodes(t, a, c)
+
+	for _, n := range []*relayTestNode{a, b, c} {
+		require.Equal(t, 3, n.room.GetParticipantCount())
+		require.Len(t, n.room.GetLocalParticipants(), 1)
+	}
+
+	// each RelayIn must be attributed strictly to its real origin node
+	require.Equal(t, a.node.NodeID(), b.rm.relayOrigin(a.local.ID()))
+	require.Equal(t, c.node.NodeID(), b.rm.relayOrigin(c.local.ID()))
+	require.Equal(t, a.node.NodeID(), c.rm.relayOrigin(a.local.ID()))
+	require.Equal(t, b.node.NodeID(), c.rm.relayOrigin(b.local.ID()))
+	require.Equal(t, b.node.NodeID(), a.rm.relayOrigin(b.local.ID()))
+	require.Equal(t, c.node.NodeID(), a.rm.relayOrigin(c.local.ID()))
+
+	roomID := relaylink.RoomID(string(relayIntegrationRoomName))
+	track := &livekit.TrackInfo{
+		Sid:      "TR_alice_mic",
+		Name:     "mic",
+		Type:     livekit.TrackType_AUDIO,
+		Source:   livekit.TrackSource_MICROPHONE,
+		MimeType: webrtc.MimeTypeOpus,
+	}
+
+	// A announces its audio track to both B and C and streams RTP on each link
+	const numPackets = 3
+	for _, peer := range []*relayTestNode{b, c} {
+		ch := relaylink.TrackChannelDTO{
+			ChannelID:   a.rm.NextRelayChannelID(),
+			MediaConn:   0,
+			SSRC:        4321,
+			MimeType:    webrtc.MimeTypeOpus,
+			PayloadType: 111,
+			ClockRate:   48000,
+			Channels:    2,
+		}
+		publish := relaylink.EncodeTrackPublish(0, relaylink.TrackPublishDTO{
+			RoomID:         roomID,
+			ParticipantSID: a.local.ID(),
+			Track:          track,
+			Channels:       []relaylink.TrackChannelDTO{ch},
+		})
+		require.NoError(t, a.rm.SendRelayEnvelope(peer.node.NodeID(), publish))
+
+		require.Eventually(t, func() bool {
+			p := peer.room.GetParticipantByID(a.local.ID())
+			return p != nil && len(p.GetPublishedTracks()) == 1
+		}, 10*time.Second, 20*time.Millisecond)
+
+		sender, err := a.rm.NewRelayTrackSender(peer.node.NodeID(), roomID, ch)
+		require.NoError(t, err)
+		sender.SetBound(true)
+		for seq := uint16(1); seq <= numPackets; seq++ {
+			require.NoError(t, sender.WriteRTP(&rtp.Packet{
+				Header: rtp.Header{
+					Version:        2,
+					PayloadType:    111,
+					SequenceNumber: seq,
+					Timestamp:      uint32(seq) * 960,
+					SSRC:           4321,
+				},
+				Payload: []byte{1, 2, 3},
+			}, nil))
+		}
+	}
+
+	for _, peer := range []*relayTestNode{b, c} {
+		relayed := peer.room.GetParticipantByID(a.local.ID()).GetPublishedTracks()[0]
+		require.Eventually(t, func() bool {
+			stats := trackStatsOf(relayed)
+			return stats != nil && stats.Packets >= numPackets
+		}, 10*time.Second, 20*time.Millisecond)
+	}
+
+	// neither B nor C may re-relay A's RelayIn track back to A or to each other
+	require.Never(t, func() bool {
+		return a.seen.count(fbs.EnvelopeBodyTrackPublish) > 0 ||
+			a.seen.count(fbs.EnvelopeBodyMediaRtp) > 0 ||
+			b.seen.count(fbs.EnvelopeBodyTrackPublish) > 1 ||
+			c.seen.count(fbs.EnvelopeBodyTrackPublish) > 1
+	}, 300*time.Millisecond, 20*time.Millisecond)
+}

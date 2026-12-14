@@ -334,6 +334,97 @@ func (t *MediaTrackRelays) AddRelay(rp *relay.RelayParticipant, wr *WrappedRecei
 	return relayedTrack, nil
 }
 
+// AddLinkRelay relays the track to destNodeID over a RelayLink. The RelayDownTrack writes RTP to sender, which
+// sends it to the peer as MediaRtp. The sender is not bound yet, the caller binds it once TrackPublish is sent.
+func (t *MediaTrackRelays) AddLinkRelay(
+	destNodeID livekit.NodeID,
+	sender sfu.LocalTrackSender,
+	rLogger logger.Logger,
+	wr *WrappedReceiver,
+) (types.RelayedTrack, error) {
+	track := t.params.MediaTrack
+	trackID := track.ID()
+
+	t.relayedTracksMu.Lock()
+	if _, ok := t.relayedTracks[destNodeID]; ok {
+		t.relayedTracksMu.Unlock()
+		return nil, errAlreadyRelayed
+	}
+	t.relayedTracksMu.Unlock()
+
+	receiver := primaryRelayReceiver(track.Receivers())
+	if receiver == nil {
+		return nil, ErrNoReceiver
+	}
+	relayCodec := receiver.Codec().RTPCodecCapability
+	if mime.NormalizeMimeType(relayCodec.MimeType) == mime.MimeTypeRED {
+		relayCodec.MimeType = mime.MimeTypeOpus.String()
+	}
+
+	relayDownTrack, err := sfu.NewRelayDownTrack(sfu.RelayDownTrackParams{
+		Codecs:            wr.Codecs(),
+		Source:            track.Source(),
+		Receiver:          wr,
+		RelayDestNodeID:   destNodeID,
+		StreamID:          wr.StreamID(),
+		PlayoutDelayLimit: &livekit.PlayoutDelay{Enabled: false},
+		Logger:            LoggerWithTrack(rLogger.WithComponent(sutils.ComponentRelay), trackID, false),
+		IsSimulcast:       track.IsSimulcast(),
+		LocalTrackSenders: []sfu.LocalTrackSender{sender},
+	})
+	if err != nil {
+		rLogger.Errorw("add link relay: create relay downtrack failed", err,
+			"destNodeID", destNodeID, "Track", trackID)
+		prometheus.ServiceOperationCounter.WithLabelValues("relay_track", "failure", "").Add(1)
+		return nil, err
+	}
+
+	if t.onRelayDownTrackCreated != nil {
+		t.onRelayDownTrackCreated(relayDownTrack)
+	}
+
+	relayedTrack := NewRelayedTrack(RelayedTrackParams{
+		PublisherID:       track.PublisherID(),
+		PublisherIdentity: track.PublisherIdentity(),
+		PublisherVersion:  track.PublisherVersion(),
+		DestNodeID:        destNodeID,
+		Logger:            rLogger,
+		MediaTrack:        track,
+		DownTrack:         relayDownTrack,
+		IsSimulcast:       track.IsSimulcast(),
+	})
+
+	// force RED to Opus when relay, the peer receives the primary codec in MediaRtp
+	if !wr.DetermineReceiver(relayCodec) {
+		rLogger.Errorw(
+			"could not add down track", webrtc.ErrNoCodecsAvailable,
+			"publisher", relayedTrack.PublisherIdentity(),
+			"publisherID", relayedTrack.PublisherID(),
+			"trackID", trackID,
+		)
+	}
+
+	if err = wr.AddRelayDownTrack(relayDownTrack); err != nil && !errors.Is(err, sfu.ErrReceiverClosed) {
+		rLogger.Errorw(
+			"could not add down track", err,
+			"publisher", relayedTrack.PublisherIdentity(),
+			"publisherID", relayedTrack.PublisherID(),
+			"trackID", trackID,
+		)
+	}
+
+	relayDownTrack.OnCloseHandler(func(isExpectedToResume bool) {
+		t.relayDownTrackClosed(destNodeID, relayedTrack, isExpectedToResume)
+	})
+
+	t.relayedTracksMu.Lock()
+	t.relayedTracks[destNodeID] = relayedTrack
+	t.relayedTracksMu.Unlock()
+
+	prometheus.ServiceOperationCounter.WithLabelValues("relay_track", "success", "").Add(1)
+	return relayedTrack, nil
+}
+
 // RemoveSubscriber removes participant from subscription
 // stop all forwarders to the client
 func (t *MediaTrackRelays) RemoveRelay(destNodeID livekit.NodeID, isExpectedToResume bool) error {
