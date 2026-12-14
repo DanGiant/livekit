@@ -47,12 +47,24 @@ func (s *CloudRelayService) RoomOnline(ctx context.Context, req *rpc.RoomOnlineR
 }
 
 func (s *CloudRelayService) RoomOffline(ctx context.Context, req *rpc.RoomOfflineRequest) (*rpc.RoomOfflineResponse, error) {
+	if livekit.NodeID(req.NodeId) == s.nodeID {
+		return &rpc.RoomOfflineResponse{
+			RoomName: req.RoomName,
+			NodeId:   string(s.nodeID),
+		}, nil
+	}
+
 	logger.Infow("Receive RoomOffline request", "RoomName", req.RoomName, "RemoteNodeID", req.NodeId)
 
 	err := s.sessionHandler.HandleRoomOffline(ctx, livekit.RoomName(req.RoomName), livekit.NodeID(req.NodeId))
 	if err != nil {
-		logger.Errorw("handle RoomOffline request failed", err,
-			"RoomName", req.RoomName, "RemoteNodeID", req.NodeId)
+		if errors.Is(err, ErrRoomNotFound) {
+			logger.Debugw("handle RoomOffline request but find no local room",
+				"RoomName", req.RoomName, "RemoteNodeID", req.NodeId)
+		} else {
+			logger.Errorw("handle RoomOffline request failed", err,
+				"RoomName", req.RoomName, "RemoteNodeID", req.NodeId)
+		}
 		return nil, err
 	}
 

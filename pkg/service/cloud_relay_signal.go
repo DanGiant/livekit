@@ -82,6 +82,10 @@ func (s *defaultRelaySessionHandler) HandleRoomOnline(ctx context.Context, roomN
 }
 
 func (s *defaultRelaySessionHandler) HandleRoomOffline(ctx context.Context, roomName livekit.RoomName, remoteNode livekit.NodeID) error {
+	if s.roomManager.currentNode != nil && s.roomManager.currentNode.NodeID() == remoteNode {
+		return nil
+	}
+
 	room, err := s.roomManager.GetRoomByName(context.Background(), roomName)
 	if err != nil {
 		return ErrRoomNotFound
@@ -300,7 +304,7 @@ func (r *cloudRelayServiceSignalClient) RoomOffline(ctx context.Context, roomNam
 				return &nodes, nil
 			}
 
-			if resp == nil {
+			if resp == nil || resp.Result == nil {
 				continue
 			}
 
