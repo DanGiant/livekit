@@ -234,6 +234,19 @@ func (r *RoomManager) onRelayEnvelope(link *relaylink.Link, env *fbs.RelayEnvelo
 			logger.Warnw("relay: start RelayIn participant failed", err, "room", roomName)
 		}
 
+	case fbs.EnvelopeBodyParticipantUpdate:
+		dto, err := relaylink.DecodeParticipantUpdate(env)
+		if err != nil {
+			logger.Warnw("relay: bad ParticipantUpdate", err)
+			return
+		}
+		roomName, ok := r.roomNameForRelayID(env.RoomId)
+		if !ok {
+			logger.Debugw("relay: ParticipantUpdate for unknown room", "roomID", env.RoomId)
+			return
+		}
+		r.applyParticipantUpdate(ctx, roomName, origin, dto)
+
 	case fbs.EnvelopeBodyParticipantLeave:
 		dto, err := relaylink.DecodeParticipantLeave(env)
 		if err != nil {
@@ -407,6 +420,52 @@ func (r *RoomManager) applyLayerSubscription(ctx context.Context, roomName livek
 		return
 	}
 	remoteRoom.UpdateLayerSubscription(livekit.TrackID(dto.TrackSID), dto.Qualities)
+}
+
+// applyParticipantUpdate applies a name/metadata/attributes/permission change of a participant that origin announced
+// to the RelayIn of that SID. Only the RelayIn that origin announced is changed. The RelayIn's own update reaches the
+// local clients; it is not relayed on again.
+func (r *RoomManager) applyParticipantUpdate(ctx context.Context, roomName livekit.RoomName, origin livekit.NodeID, dto relaylink.ParticipantUpdateDTO) {
+	if dto.Participant == nil {
+		return
+	}
+	room, err := r.GetRoomByName(ctx, roomName)
+	if err != nil {
+		return
+	}
+	defer room.Release()
+
+	sid := livekit.ParticipantID(dto.Participant.Sid)
+	p := room.GetParticipantByID(sid)
+	if p == nil || !p.IsRemoteRelay() || r.relayOrigin(p.ID()) != origin {
+		return
+	}
+	applyRelayParticipantInfo(p, dto.Participant)
+}
+
+// applyRelayParticipantInfo copies name, metadata, attributes and permission from info onto a RelayIn participant.
+// Attributes are replaced in full so keys removed on the origin disappear on the peer.
+func applyRelayParticipantInfo(p types.LocalParticipant, info *livekit.ParticipantInfo) {
+	p.SetName(info.Name)
+	p.SetMetadata(info.Metadata)
+
+	attrs := make(map[string]string, len(info.Attributes))
+	for k, v := range info.Attributes {
+		attrs[k] = v
+	}
+	if grants := p.ClaimGrants(); grants != nil {
+		for k := range grants.Attributes {
+			if _, ok := info.Attributes[k]; !ok {
+				attrs[k] = ""
+			}
+		}
+	}
+	if len(attrs) > 0 {
+		p.SetAttributes(attrs)
+	}
+	if info.Permission != nil {
+		p.SetPermission(info.Permission)
+	}
 }
 
 // applyTrackMuted applies a mute change of a track that origin published to the RelayIn track of that SID. Only the

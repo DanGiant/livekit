@@ -648,6 +648,42 @@ func (m *RemoteRoom) OnTrackUpdated(track types.MediaTrack) {
 	m.syncTrackMuted(track)
 }
 
+// OnParticipantUpdated announces a local participant's name, metadata, attributes or permission change to the peer
+// with ParticipantUpdate, when that participant is actively relayed. A send that fails is not retried until the next
+// change; join already established the peer's RelayIn.
+func (m *RemoteRoom) OnParticipantUpdated(p types.LocalParticipant) {
+	if p == nil || p.IsRemoteRelay() {
+		return
+	}
+
+	m.lock.RLock()
+	r := m.participantRelayings[p.ID()]
+	m.lock.RUnlock()
+	if r == nil {
+		return
+	}
+	r.lock.RLock()
+	active := r.state == RelayingStatus_ACTIVE && r.desired && r.relayed
+	r.lock.RUnlock()
+	if !active {
+		return
+	}
+
+	env, err := relaylink.EncodeParticipantUpdate(0, relaylink.ParticipantUpdateDTO{
+		RoomID:      relaylink.RoomID(string(m.room.Name())),
+		Participant: p.ToProto(),
+	})
+	if err != nil {
+		m.logger.Debugw("encode participant update failed", "err", err, "participantID", p.ID(),
+			"remoteNodeID", m.remoteNodeID)
+		return
+	}
+	if err := m.roomManager.SendRelayEnvelope(m.remoteNodeID, env); err != nil {
+		m.logger.Debugw("send participant update failed", "err", err, "participantID", p.ID(),
+			"remoteNodeID", m.remoteNodeID)
+	}
+}
+
 // syncTrackMuted announces the mute state of a relayed track to the peer with TrackMuted, when it differs from the
 // state last announced. A muted track stops its layers on the link; unmuting resumes them with a keyframe request.
 // A send that fails is retried on the next reconcile tick.

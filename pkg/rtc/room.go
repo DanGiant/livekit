@@ -1413,6 +1413,12 @@ func (r *Room) onParticipantUpdate(p types.LocalParticipant) {
 	r.protoProxy.MarkDirty(false)
 	// immediately notify when permissions or metadata changed
 	r.broadcastParticipantState(p, broadcastOptions{immediate: true})
+	// a local participant's name/metadata/attributes/permission change is announced to the peer nodes that relay it
+	if !p.IsRemoteRelay() {
+		for _, remoteRoom := range r.GetRemoteRooms() {
+			remoteRoom.OnParticipantUpdated(p)
+		}
+	}
 	if r.onParticipantChanged != nil {
 		r.onParticipantChanged(p)
 	}
