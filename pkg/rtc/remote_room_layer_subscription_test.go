@@ -88,8 +88,9 @@ func simulcastLayerTrack(dt *sfu.RelayDownTrack) *keyFrameTrack {
 	return video
 }
 
-// The peer's wanted qualities gate the layers sent over the link, and are reported to the publisher's dynacast.
-func TestRemoteRoom_LayerSubscriptionGatesRelayedLayers(t *testing.T) {
+// Relayed simulcast always keeps every spatial layer on the link; peer LayerSubscription does not gate.
+// The publisher is told this peer wants HIGH while the track is relayed, and OFF when the relay ends.
+func TestRemoteRoom_LayerSubscriptionKeepsAllRelayedLayers(t *testing.T) {
 	rm, local := newRemoteRoomForRelayLinkTest(t)
 
 	dt := newRelayDownTrackForLayerTest(t, "TR_sim")
@@ -110,47 +111,42 @@ func TestRemoteRoom_LayerSubscriptionGatesRelayedLayers(t *testing.T) {
 
 	rr.AddParticipant(local.ID())
 	require.Eventually(t, func() bool {
-		return mgr.count() == 2 && video.AddLinkRelayCallCount() == 1
+		return mgr.count() == 2 && video.AddLinkRelayCallCount() == 1 && local.UpdateSubscribedQualityCallCount() >= 1
 	}, 3*time.Second, 10*time.Millisecond)
 
-	// nothing is held back until the peer says what it wants
 	require.Equal(t, buffer.DefaultMaxLayerSpatial, dt.MaxSpatialLayer())
-
-	// the peer wants LOW only: layers above it stop, and the publisher is told the peer's demand
-	rr.UpdateLayerSubscription("TR_sim", []livekit.VideoQuality{livekit.VideoQuality_LOW})
-	require.Equal(t, int32(0), dt.MaxSpatialLayer())
-	require.Equal(t, 1, local.UpdateSubscribedQualityCallCount())
 	nodeID, trackID, qualities := local.UpdateSubscribedQualityArgsForCall(0)
 	require.Equal(t, livekit.NodeID("ND_remote"), nodeID)
 	require.Equal(t, livekit.TrackID("TR_sim"), trackID)
-	require.Equal(t, []types.SubscribedCodecQuality{{CodecMime: mime.MimeTypeVP8, Quality: livekit.VideoQuality_LOW}}, qualities)
+	require.Equal(t, []types.SubscribedCodecQuality{{CodecMime: mime.MimeTypeVP8, Quality: livekit.VideoQuality_HIGH}}, qualities)
 
-	// the peer wants LOW, MEDIUM and HIGH: the layers that start flowing again get a keyframe request
-	before := len(video.layersRequested())
-	rr.UpdateLayerSubscription("TR_sim", []livekit.VideoQuality{
-		livekit.VideoQuality_LOW, livekit.VideoQuality_MEDIUM, livekit.VideoQuality_HIGH,
-	})
-	require.Equal(t, int32(2), dt.MaxSpatialLayer())
-	require.Equal(t, []int32{1, 2}, video.layersRequested()[before:])
-	require.Equal(t, 2, local.UpdateSubscribedQualityCallCount())
+	// peer asks for LOW only: every layer still flows, publisher demand stays HIGH
+	beforeCalls := local.UpdateSubscribedQualityCallCount()
+	rr.UpdateLayerSubscription("TR_sim", []livekit.VideoQuality{livekit.VideoQuality_LOW})
+	require.Equal(t, buffer.DefaultMaxLayerSpatial, dt.MaxSpatialLayer())
+	require.Equal(t, beforeCalls+1, local.UpdateSubscribedQualityCallCount())
+	_, _, qualities = local.UpdateSubscribedQualityArgsForCall(beforeCalls)
+	require.Equal(t, livekit.VideoQuality_HIGH, qualities[0].Quality)
 
-	// the peer no longer wants anything: nothing is sent, the peer's demand is dropped from the publisher
+	// peer asks for nothing: still keep every layer and HIGH demand on the link
+	beforeCalls = local.UpdateSubscribedQualityCallCount()
 	rr.UpdateLayerSubscription("TR_sim", nil)
-	require.Equal(t, int32(-1), dt.MaxSpatialLayer())
-	_, _, qualities = local.UpdateSubscribedQualityArgsForCall(2)
-	require.Equal(t, livekit.VideoQuality_OFF, qualities[0].Quality)
+	require.Equal(t, buffer.DefaultMaxLayerSpatial, dt.MaxSpatialLayer())
+	_, _, qualities = local.UpdateSubscribedQualityArgsForCall(beforeCalls)
+	require.Equal(t, livekit.VideoQuality_HIGH, qualities[0].Quality)
 
 	// the relay ends: the peer's demand is dropped from the publisher's dynacast
+	beforeCalls = local.UpdateSubscribedQualityCallCount()
 	rr.RemoveParticipant(local.ID())
 	require.Eventually(t, func() bool {
-		return video.RemoveRelayCallCount() == 1 && local.UpdateSubscribedQualityCallCount() == 4
+		return video.RemoveRelayCallCount() == 1 && local.UpdateSubscribedQualityCallCount() == beforeCalls+1
 	}, 3*time.Second, 10*time.Millisecond)
-	_, _, qualities = local.UpdateSubscribedQualityArgsForCall(3)
+	_, _, qualities = local.UpdateSubscribedQualityArgsForCall(beforeCalls)
 	require.Equal(t, livekit.VideoQuality_OFF, qualities[0].Quality)
 }
 
-// A demand that arrives before the track is relayed applies once it is relayed.
-func TestRemoteRoom_LayerSubscriptionBeforeRelayApplies(t *testing.T) {
+// A LayerSubscription that arrives before the track is relayed does not lower the link; bind still keeps all layers.
+func TestRemoteRoom_LayerSubscriptionBeforeRelayKeepsAllLayers(t *testing.T) {
 	rm, local := newRemoteRoomForRelayLinkTest(t)
 
 	dt := newRelayDownTrackForLayerTest(t, "TR_sim")
@@ -177,8 +173,10 @@ func TestRemoteRoom_LayerSubscriptionBeforeRelayApplies(t *testing.T) {
 		return mgr.count() == 2 && video.AddLinkRelayCallCount() == 1
 	}, 3*time.Second, 10*time.Millisecond)
 	require.Eventually(t, func() bool {
-		return dt.MaxSpatialLayer() == 1 && local.UpdateSubscribedQualityCallCount() == 1
+		return dt.MaxSpatialLayer() == buffer.DefaultMaxLayerSpatial && local.UpdateSubscribedQualityCallCount() >= 1
 	}, 3*time.Second, 10*time.Millisecond)
+	_, _, qualities := local.UpdateSubscribedQualityArgsForCall(0)
+	require.Equal(t, livekit.VideoQuality_HIGH, qualities[0].Quality)
 }
 
 // senderReportTrack is a simulcast video track whose publisher reports a sender report per spatial layer.
@@ -276,13 +274,12 @@ func TestRemoteRoom_SendsSenderReportPerLayer(t *testing.T) {
 	require.Len(t, got, 4)
 	require.ElementsMatch(t, []uint32{10, 11}, []uint32{got[2].ChannelID, got[3].ChannelID})
 
-	// the peer no longer wants MEDIUM: only LOW is sent
+	// peer LayerSubscription no longer gates layers: LOW and MEDIUM SenderReports both still go out
 	rr.UpdateLayerSubscription("TR_sim", []livekit.VideoQuality{livekit.VideoQuality_LOW})
 	video.setReport(1, sr(3000, 333))
 	video.setReport(0, sr(4000, 444))
 	rr.sendSenderReports()
 	got = sentSenderReports(t, writer)
-	require.Len(t, got, 5)
-	require.Equal(t, uint32(10), got[4].ChannelID)
-	require.Equal(t, uint64(444), got[4].NTPTime)
+	require.Len(t, got, 6)
+	require.ElementsMatch(t, []uint32{10, 11}, []uint32{got[4].ChannelID, got[5].ChannelID})
 }

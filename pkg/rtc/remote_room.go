@@ -66,8 +66,8 @@ type RemoteRoom struct {
 	// channelTracks maps the TrackChannel of each relayed track to its relay and layer, for KeyFrameRequest from the peer
 	channelTracks map[uint32]channelRelayTarget
 
-	// layerDemand is the highest quality the peer wants of each track, by track ID. It is kept until the track is
-	// closed, so a demand received before the track is relayed still applies once it is.
+	// layerDemand records the highest quality the peer last asked for of each track. It is not used to gate
+	// which layers are sent (the link always forwards every published spatial layer for now).
 	layerDemand map[livekit.TrackID]livekit.VideoQuality
 	// srMu serializes sendSenderReports
 	srMu sync.Mutex
@@ -541,13 +541,9 @@ func (m *RemoteRoom) relayTrack(r *participantRelaying, participant types.LocalP
 			r.logger.Warnw("add link relay failed", err, "trackID", track.ID(), "remoteNodeID", m.remoteNodeID)
 			return
 		}
-		// the peer may have asked for qualities before the track was relayed
-		m.lock.RLock()
-		demand, ok := m.layerDemand[track.ID()]
-		m.lock.RUnlock()
-		if ok {
-			m.applyLayerDemand(relayedTrack, participant, demand)
-		}
+		// always forward every spatial layer on the link; tell the publisher this peer wants HIGH
+		// so dynacast keeps encoding them (peer LayerSubscription is not used to gate yet)
+		m.applyLayerDemand(relayedTrack, participant, livekit.VideoQuality_HIGH)
 	} else if dt := relayedTrack.DownTrack(); dt != nil {
 		for _, cs := range created {
 			dt.SetLocalTrackSender(cs.layer, cs.sender)
@@ -617,9 +613,9 @@ func (m *RemoteRoom) RequestKeyFrame(channelID uint32) {
 	requestKeyFrame(target.relayedTrack.MediaTrack(), target.layer)
 }
 
-// UpdateLayerSubscription handles a LayerSubscription from the peer: qualities are the qualities its local
-// subscribers want of trackID. Layers above the highest of them are not sent over the link, and the publisher's
-// dynacast counts the peer's demand. Before the track is relayed, the demand is only recorded.
+// UpdateLayerSubscription handles a LayerSubscription from the peer. The peer's wanted qualities are recorded,
+// but the link currently always forwards every published spatial layer (no dynamic layer gating). The publisher
+// is still told this peer wants HIGH so dynacast keeps encoding all qualities for the remote node.
 func (m *RemoteRoom) UpdateLayerSubscription(trackID livekit.TrackID, qualities []livekit.VideoQuality) {
 	maxQuality := maxQualityOf(qualities)
 
@@ -631,7 +627,8 @@ func (m *RemoteRoom) UpdateLayerSubscription(trackID livekit.TrackID, qualities 
 	if relayed == nil {
 		return
 	}
-	m.applyLayerDemand(relayed, participant, maxQuality)
+	// ignore peer maxQuality for gating; always keep every layer on the link
+	m.applyLayerDemand(relayed, participant, livekit.VideoQuality_HIGH)
 }
 
 // maxQualityOf returns the highest quality in qualities, OFF when there is none.
@@ -669,8 +666,9 @@ func (m *RemoteRoom) relayedTrackOf(trackID livekit.TrackID) (types.RelayedTrack
 	return nil, nil
 }
 
-// applyLayerDemand limits the layers of relayed to maxQuality, requests keyframes for layers that start flowing
-// again, and reports the peer's demand to the publisher through dynacast.
+// applyLayerDemand keeps every published spatial layer of relayed on the link and reports maxQuality to the
+// publisher's dynacast. Callers currently pass HIGH so the encoder keeps all qualities; peer LayerSubscription
+// is not used to drop layers yet.
 func (m *RemoteRoom) applyLayerDemand(
 	relayed types.RelayedTrack,
 	participant types.LocalParticipant,
