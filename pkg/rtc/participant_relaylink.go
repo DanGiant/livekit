@@ -135,6 +135,33 @@ func (p *ParticipantImpl) relayRTCP(channelForSSRC func(ssrc uint32) (uint32, bo
 	}
 }
 
+// relayLayerSubscription tells the origin which qualities of a relayed track local subscribers want.
+func (p *ParticipantImpl) relayLayerSubscription(trackID livekit.TrackID, maxQualities []types.SubscribedCodecQuality) {
+	if p.params.RelayLayerSubscription == nil {
+		return
+	}
+	qualities := make([]livekit.VideoQuality, 0, len(maxQualities))
+	for _, q := range maxQualities {
+		qualities = append(qualities, q.Quality)
+	}
+	p.params.RelayLayerSubscription(trackID, relayLayerQualities(maxQualityOf(qualities)))
+}
+
+// relayLayerQualities lists the qualities at or below maxQuality. A subscriber that falls back to a lower
+// quality needs those layers as well, so they are all wanted. OFF lists nothing.
+func relayLayerQualities(maxQuality livekit.VideoQuality) []livekit.VideoQuality {
+	if maxQuality == livekit.VideoQuality_OFF {
+		return nil
+	}
+	qualities := make([]livekit.VideoQuality, 0, 3)
+	for _, q := range []livekit.VideoQuality{livekit.VideoQuality_LOW, livekit.VideoQuality_MEDIUM, livekit.VideoQuality_HIGH} {
+		if q <= maxQuality {
+			qualities = append(qualities, q)
+		}
+	}
+	return qualities
+}
+
 // keyFrameRequestSSRCs returns the media SSRCs a PLI or FIR asks a keyframe for.
 func keyFrameRequestSSRCs(pkt rtcp.Packet) []uint32 {
 	switch pkt := pkt.(type) {

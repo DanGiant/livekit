@@ -172,6 +172,9 @@ type ParticipantParams struct {
 	// RelayKeyFrameRequest asks the node that originates a RelayIn for a keyframe of channelID.
 	// It is called when a local subscriber of a relayed video track needs one (PLI or FIR).
 	RelayKeyFrameRequest func(channelID uint32)
+	// RelayLayerSubscription tells the node that originates a RelayIn which qualities of trackID local subscribers
+	// want. It is called when that set changes. An empty list means no quality is wanted.
+	RelayLayerSubscription func(trackID livekit.TrackID, qualities []livekit.VideoQuality)
 }
 
 type ParticipantImpl struct {
@@ -2236,6 +2239,12 @@ func (p *ParticipantImpl) onSubscribedMaxQualityChange(
 	maxSubscribedQualities []types.SubscribedCodecQuality,
 ) error {
 	if p.params.DisableDynacast {
+		return nil
+	}
+
+	// a RelayIn has no client to tell: its origin needs the wanted qualities, even when none is wanted any more
+	if p.IsRemoteRelay() {
+		p.relayLayerSubscription(trackID, maxSubscribedQualities)
 		return nil
 	}
 

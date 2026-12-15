@@ -57,10 +57,16 @@ type RemoteRoom struct {
 	remoteNodeID         livekit.NodeID
 	relayAddr            string
 	participantRelayings map[livekit.ParticipantID]*participantRelaying
-	channelTracks        map[uint32]channelRelayTarget // channelTracks maps the TrackChannel of each relayed track to its relay and layer, for KeyFrameRequest from the peer
 	reconcileCh          chan livekit.ParticipantID
 	closeCh              chan struct{}
 	doneCh               chan struct{}
+
+	// channelTracks maps the TrackChannel of each relayed track to its relay and layer, for KeyFrameRequest from the peer
+	channelTracks map[uint32]channelRelayTarget
+
+	// layerDemand is the highest quality the peer wants of each track, by track ID. It is kept until the track is
+	// closed, so a demand received before the track is relayed still applies once it is.
+	layerDemand map[livekit.TrackID]livekit.VideoQuality
 
 	onParticipantStateChange func(p types.LocalParticipant, state livekit.ParticipantInfo_State)
 	onClose                  []func()
@@ -76,6 +82,7 @@ func NewRemoteRoom(params RemoteRoomParams) *RemoteRoom {
 		relayAddr:            params.RelayAddr,
 		participantRelayings: make(map[livekit.ParticipantID]*participantRelaying),
 		channelTracks:        make(map[uint32]channelRelayTarget),
+		layerDemand:          make(map[livekit.TrackID]livekit.VideoQuality),
 		reconcileCh:          make(chan livekit.ParticipantID, 50),
 		closeCh:              make(chan struct{}),
 		doneCh:               make(chan struct{}),
@@ -529,6 +536,13 @@ func (m *RemoteRoom) relayTrack(r *participantRelaying, participant types.LocalP
 			r.logger.Warnw("add link relay failed", err, "trackID", track.ID(), "remoteNodeID", m.remoteNodeID)
 			return
 		}
+		// the peer may have asked for qualities before the track was relayed
+		m.lock.RLock()
+		demand, ok := m.layerDemand[track.ID()]
+		m.lock.RUnlock()
+		if ok {
+			m.applyLayerDemand(relayedTrack, participant, demand)
+		}
 	} else if dt := relayedTrack.DownTrack(); dt != nil {
 		for _, cs := range created {
 			dt.SetLocalTrackSender(cs.layer, cs.sender)
@@ -594,6 +608,110 @@ func (m *RemoteRoom) RequestKeyFrame(channelID uint32) {
 	requestKeyFrame(target.relayedTrack.MediaTrack(), target.layer)
 }
 
+// UpdateLayerSubscription handles a LayerSubscription from the peer: qualities are the qualities its local
+// subscribers want of trackID. Layers above the highest of them are not sent over the link, and the publisher's
+// dynacast counts the peer's demand. Before the track is relayed, the demand is only recorded.
+func (m *RemoteRoom) UpdateLayerSubscription(trackID livekit.TrackID, qualities []livekit.VideoQuality) {
+	maxQuality := maxQualityOf(qualities)
+
+	m.lock.Lock()
+	m.layerDemand[trackID] = maxQuality
+	m.lock.Unlock()
+
+	relayed, participant := m.relayedTrackOf(trackID)
+	if relayed == nil {
+		return
+	}
+	m.applyLayerDemand(relayed, participant, maxQuality)
+}
+
+// maxQualityOf returns the highest quality in qualities, OFF when there is none.
+func maxQualityOf(qualities []livekit.VideoQuality) livekit.VideoQuality {
+	maxQuality := livekit.VideoQuality_OFF
+	for _, q := range qualities {
+		if q == livekit.VideoQuality_OFF {
+			continue
+		}
+		if maxQuality == livekit.VideoQuality_OFF || q > maxQuality {
+			maxQuality = q
+		}
+	}
+	return maxQuality
+}
+
+// relayedTrackOf returns the track relayed to the peer for trackID, and the participant that publishes it.
+func (m *RemoteRoom) relayedTrackOf(trackID livekit.TrackID) (types.RelayedTrack, types.LocalParticipant) {
+	m.lock.RLock()
+	relayings := make([]*participantRelaying, 0, len(m.participantRelayings))
+	for _, r := range m.participantRelayings {
+		relayings = append(relayings, r)
+	}
+	m.lock.RUnlock()
+
+	for _, r := range relayings {
+		r.lock.RLock()
+		relayed := r.tracks[trackID]
+		participant := r.participant
+		r.lock.RUnlock()
+		if relayed != nil {
+			return relayed, participant
+		}
+	}
+	return nil, nil
+}
+
+// applyLayerDemand limits the layers of relayed to maxQuality, requests keyframes for layers that start flowing
+// again, and reports the peer's demand to the publisher through dynacast.
+func (m *RemoteRoom) applyLayerDemand(
+	relayed types.RelayedTrack,
+	participant types.LocalParticipant,
+	maxQuality livekit.VideoQuality,
+) {
+	dt := relayed.DownTrack()
+	track := relayed.MediaTrack()
+	if dt == nil || track == nil {
+		return
+	}
+
+	prev := dt.MaxSpatialLayer()
+	next := relayedMaxLayer(track, maxQuality)
+	dt.SetMaxSpatialLayer(next)
+
+	// a layer that was not sent has no decodable state at the peer, so ask the publisher for a keyframe of it
+	if track.Kind() == livekit.TrackType_VIDEO {
+		for layer := prev + 1; layer <= next; layer++ {
+			requestKeyFrame(track, layer)
+		}
+	}
+
+	if participant != nil {
+		err := participant.UpdateSubscribedQuality(m.remoteNodeID, track.ID(), []types.SubscribedCodecQuality{{
+			CodecMime: dt.Mime(),
+			Quality:   maxQuality,
+		}})
+		if err != nil {
+			m.logger.Debugw("update peer subscribed quality failed", "err", err,
+				"trackID", track.ID(), "maxQuality", maxQuality)
+		}
+	}
+}
+
+// relayedMaxLayer returns the highest spatial layer of track that serves maxQuality, -1 when nothing is wanted.
+func relayedMaxLayer(track types.MediaTrack, maxQuality livekit.VideoQuality) int32 {
+	if maxQuality == livekit.VideoQuality_OFF {
+		return -1
+	}
+	if !track.IsSimulcast() {
+		return 0
+	}
+	layer := buffer.VideoQualityToSpatialLayer(maxQuality, track.ToProto())
+	if layer == buffer.InvalidLayerSpatial {
+		// the layer of this quality is unknown: do not hold back anything
+		return buffer.DefaultMaxLayerSpatial
+	}
+	return layer
+}
+
 // keyFrameRequester is implemented by the local tracks that can ask their publisher for a keyframe.
 type keyFrameRequester interface {
 	RequestKeyFrame(layer int32)
@@ -609,6 +727,7 @@ func requestKeyFrame(track types.MediaTrack, layer int32) {
 func (m *RemoteRoom) closeTrackRelays(r *participantRelaying) {
 	r.lock.Lock()
 	tracks := r.tracks
+	participant := r.participant
 	r.tracks = make(map[livekit.TrackID]types.RelayedTrack)
 	r.relayedQualities = make(map[livekit.TrackID]map[livekit.VideoQuality]uint32)
 	r.lock.Unlock()
@@ -621,10 +740,22 @@ func (m *RemoteRoom) closeTrackRelays(r *participantRelaying) {
 			}
 		}
 	}
+	for trackID := range tracks {
+		delete(m.layerDemand, trackID)
+	}
 	m.lock.Unlock()
 
-	for _, relayedTrack := range tracks {
+	for trackID, relayedTrack := range tracks {
+		dt := relayedTrack.DownTrack()
 		relayedTrack.MediaTrack().RemoveRelay(m.remoteNodeID, false)
+
+		// the peer no longer wants the track: its demand must not keep the publisher sending a quality
+		if dt != nil && participant != nil {
+			_ = participant.UpdateSubscribedQuality(m.remoteNodeID, trackID, []types.SubscribedCodecQuality{{
+				CodecMime: dt.Mime(),
+				Quality:   livekit.VideoQuality_OFF,
+			}})
+		}
 	}
 }
 

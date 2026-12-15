@@ -152,6 +152,9 @@ type RelayDownTrack struct {
 	sendersMu         sync.RWMutex
 	localTrackSenders []LocalTrackSender
 
+	// maxSpatialLayer is the highest spatial layer sent to the peer, -1 sends nothing
+	maxSpatialLayer atomic.Int32
+
 	cbMu sync.RWMutex
 	//onStatsUpdate               func(dt *DownTrack, stat *livekit.AnalyticsStat)
 	//onMaxSubscribedLayerChanged func(dt *DownTrack, layer int32)
@@ -190,6 +193,7 @@ func NewRelayDownTrack(params RelayDownTrackParams) (*RelayDownTrack, error) {
 		createdAt:           time.Now().UnixNano(),
 		receiver:            params.Receiver,
 	}
+	d.maxSpatialLayer.Store(buffer.DefaultMaxLayerSpatial)
 	//d.bindState.Store(bindStateUnbound)
 	d.params.Logger = params.Logger.WithValues(
 		"RelayDestNodeID", d.RelayDestNodeID(),
@@ -493,8 +497,23 @@ func (d *RelayDownTrack) isWritable() bool {
 	return false
 }
 
+// SetMaxSpatialLayer limits the layers sent to the peer to those at or below spatialLayer.
+// A negative value sends nothing. Packets of higher layers are dropped on the link, not sent.
+func (d *RelayDownTrack) SetMaxSpatialLayer(spatialLayer int32) {
+	d.maxSpatialLayer.Store(spatialLayer)
+}
+
+// MaxSpatialLayer returns the highest spatial layer sent to the peer.
+func (d *RelayDownTrack) MaxSpatialLayer() int32 {
+	return d.maxSpatialLayer.Load()
+}
+
 // WriteRTP writes an RTP Packet to the DownTrack
 func (d *RelayDownTrack) WriteRTP(extPkt *buffer.ExtPacket, layer int32) error {
+	if layer > d.maxSpatialLayer.Load() {
+		return nil
+	}
+
 	sender := d.senderForLayer(layer)
 	if sender == nil || !sender.IsBound() {
 		return nil

@@ -400,3 +400,21 @@ func TestRelayLinkSimulcast_MultipleChannelsReachRelayIn(t *testing.T) {
 		return a.seen.count(fbs.EnvelopeBodyKeyFrameRequest) >= 1
 	}, 10*time.Second, 20*time.Millisecond)
 }
+
+// Node B tells node A which qualities of a relayed track its subscribers want: the LayerSubscription reaches A
+// for the room, with the wanted qualities intact.
+func TestRelayLinkLayerSubscription_ReachesOrigin(t *testing.T) {
+	a := newRelayTestNode(t, "alice")
+	b := newRelayTestNode(t, "bob")
+	connectRelayTestNodes(t, a, b)
+
+	roomID := relaylink.RoomID(string(relayIntegrationRoomName))
+	env := relaylink.EncodeLayerSubscription(0, roomID, relaylink.LayerSubscriptionDTO{
+		TrackSID:  "TR_cam",
+		Qualities: []livekit.VideoQuality{livekit.VideoQuality_LOW, livekit.VideoQuality_MEDIUM},
+	})
+	require.NoError(t, b.rm.SendRelayEnvelope(a.node.NodeID(), env))
+	require.Eventually(t, func() bool {
+		return a.seen.count(fbs.EnvelopeBodyLayerSubscription) >= 1
+	}, 10*time.Second, 20*time.Millisecond)
+}

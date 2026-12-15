@@ -127,6 +127,7 @@ func (r *RoomManager) joinRelayLinkParticipant(room *rtc.Room, origin livekit.No
 		IsRemoteRelay:           true,
 		TransportMode:           types.TransportModeRelayLink,
 		RelayKeyFrameRequest:    r.relayKeyFrameRequester(origin, relaylink.RoomID(string(room.Name())), pLogger),
+		RelayLayerSubscription:  r.relayLayerSubscriber(origin, relaylink.RoomID(string(room.Name())), pLogger),
 	})
 	if err != nil {
 		return err
@@ -156,6 +157,19 @@ func (r *RoomManager) relayKeyFrameRequester(origin livekit.NodeID, roomID uint3
 		env := relaylink.EncodeKeyFrameRequest(0, roomID, relaylink.KeyFrameRequestDTO{ChannelID: channelID})
 		if err := r.SendRelayEnvelope(origin, env); err != nil {
 			pLogger.Debugw("send KeyFrameRequest failed", "err", err, "channelID", channelID, "remoteNodeID", origin)
+		}
+	}
+}
+
+// relayLayerSubscriber returns the callback a RelayIn uses to tell origin which qualities of a track are wanted.
+func (r *RoomManager) relayLayerSubscriber(origin livekit.NodeID, roomID uint32, pLogger logger.Logger) func(livekit.TrackID, []livekit.VideoQuality) {
+	return func(trackID livekit.TrackID, qualities []livekit.VideoQuality) {
+		env := relaylink.EncodeLayerSubscription(0, roomID, relaylink.LayerSubscriptionDTO{
+			TrackSID:  string(trackID),
+			Qualities: qualities,
+		})
+		if err := r.SendRelayEnvelope(origin, env); err != nil {
+			pLogger.Debugw("send LayerSubscription failed", "err", err, "trackID", trackID, "remoteNodeID", origin)
 		}
 	}
 }
@@ -265,6 +279,19 @@ func (r *RoomManager) onRelayEnvelope(link *relaylink.Link, env *fbs.RelayEnvelo
 		}
 		r.requestRelayKeyFrame(ctx, roomName, origin, dto.ChannelID)
 
+	case fbs.EnvelopeBodyLayerSubscription:
+		dto, err := relaylink.DecodeLayerSubscription(env)
+		if err != nil {
+			logger.Debugw("relay: bad LayerSubscription", "err", err)
+			return
+		}
+		roomName, ok := r.roomNameForRelayID(env.RoomId)
+		if !ok {
+			logger.Debugw("relay: LayerSubscription for unknown room", "roomID", env.RoomId)
+			return
+		}
+		r.applyLayerSubscription(ctx, roomName, origin, dto)
+
 	case fbs.EnvelopeBodyMediaRtp:
 		dto, err := relaylink.DecodeMediaRtp(env)
 		if err != nil {
@@ -328,6 +355,21 @@ func (r *RoomManager) requestRelayKeyFrame(ctx context.Context, roomName livekit
 		return
 	}
 	remoteRoom.RequestKeyFrame(channelID)
+}
+
+// applyLayerSubscription records which qualities of a track the peer wants, so the origin sends only those layers.
+func (r *RoomManager) applyLayerSubscription(ctx context.Context, roomName livekit.RoomName, origin livekit.NodeID, dto relaylink.LayerSubscriptionDTO) {
+	room, err := r.GetRoomByName(ctx, roomName)
+	if err != nil {
+		return
+	}
+	defer room.Release()
+
+	remoteRoom, err := room.GetRemoteRoom(origin)
+	if err != nil {
+		return
+	}
+	remoteRoom.UpdateLayerSubscription(livekit.TrackID(dto.TrackSID), dto.Qualities)
 }
 
 // routeMediaRtp feeds an RTP packet to the RelayIn track of its channel. A packet of a channel that is not
