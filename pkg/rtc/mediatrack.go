@@ -546,6 +546,12 @@ func (t *MediaTrack) WriteRelayRTP(channelID uint32, raw []byte) error {
 // RedPrimaryReceiver emits the unwrapped primary with this PT; the peer must advertise the same.
 const relayOpusPayloadType = 111
 
+// Media TCP connection indexes on a RelayLink: index 0 carries audio, indexes 1.. carry video.
+const (
+	relayAudioMediaConn = 0
+	relayVideoMediaConn = 1
+)
+
 // RelayChannels describes the TrackChannels that carry this track to a RelayLink peer, for TrackPublish.
 // The channel carries the primary codec of the track: for RED, that is the Opus stream inside it
 // (source node unwraps RED; the peer may re-encode Opus→RED for local subscribers that support it).
@@ -561,9 +567,9 @@ func (t *MediaTrack) RelayChannels(alloc func() uint32) []relaylink.TrackChannel
 	}
 
 	mimeType, payloadType, clockRate, channels, fmtp := relayChannelCodec(receiver.Codec())
-	return []relaylink.TrackChannelDTO{{
+	ch := relaylink.TrackChannelDTO{
 		ChannelID:        alloc(),
-		MediaConn:        0,
+		MediaConn:        relayAudioMediaConn,
 		SSRC:             buff.GetMediaSSRC(),
 		MimeType:         mimeType,
 		PayloadType:      payloadType,
@@ -571,7 +577,24 @@ func (t *MediaTrack) RelayChannels(alloc func() uint32) []relaylink.TrackChannel
 		Channels:         channels,
 		Fmtp:             fmtp,
 		HeaderExtensions: receiver.HeaderExtensions(),
-	}}
+	}
+	if t.Kind() == livekit.TrackType_VIDEO {
+		// a single-layer video track is one channel on a video media connection, at HIGH quality
+		ch.MediaConn = relayVideoMediaConn
+		ch.Quality = livekit.VideoQuality_HIGH
+	}
+	return []relaylink.TrackChannelDTO{ch}
+}
+
+// RequestKeyFrame asks the publisher for a keyframe of a video track, for a RelayLink peer that needs one.
+// The request is throttled like any PLI, and it is a no-op for other kinds of track.
+func (t *MediaTrack) RequestKeyFrame() {
+	if t.Kind() != livekit.TrackType_VIDEO {
+		return
+	}
+	if receiver := t.MediaTrackReceiver.PrimaryReceiver(); receiver != nil {
+		receiver.SendPLI(0, false)
+	}
 }
 
 // relayChannelCodec returns the codec fields advertised on a TrackChannel. RED is mapped to Opus

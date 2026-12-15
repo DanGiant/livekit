@@ -169,6 +169,9 @@ type ParticipantParams struct {
 	// TransportMode selects WebRTC PeerConnection vs RelayLink (no TransportManager).
 	// TransportModeRelayLink implies IsRemoteRelay.
 	TransportMode types.TransportMode
+	// RelayKeyFrameRequest asks the node that originates a RelayIn for a keyframe of channelID.
+	// It is called when a local subscriber of a relayed video track needs one (PLI or FIR).
+	RelayKeyFrameRequest func(channelID uint32)
 }
 
 type ParticipantImpl struct {
@@ -2644,7 +2647,7 @@ func (p *ParticipantImpl) addMigratedTrack(cid string, ti *livekit.TrackInfo) *M
 }
 
 // newMediaTrack creates the MediaTrack of a published track, for a signal or a RelayLink publish alike
-func (p *ParticipantImpl) newMediaTrack(signalCid string, sdpCid string, ti *livekit.TrackInfo) *MediaTrack {
+func (p *ParticipantImpl) newMediaTrack(signalCid string, sdpCid string, ti *livekit.TrackInfo, onRTCP func([]rtcp.Packet)) *MediaTrack {
 	mt := NewMediaTrack(MediaTrackParams{
 		SignalCid:             signalCid,
 		SdpCid:                sdpCid,
@@ -2660,7 +2663,7 @@ func (p *ParticipantImpl) newMediaTrack(signalCid string, sdpCid string, ti *liv
 		SubscriberConfig:      p.params.Config.Subscriber,
 		PLIThrottleConfig:     p.params.PLIThrottleConfig,
 		SimTracks:             p.params.SimTracks,
-		OnRTCP:                p.postRtcp,
+		OnRTCP:                onRTCP,
 		ForwardStats:          p.params.ForwardStats,
 		OnTrackEverSubscribed: p.sendTrackHasBeenSubscribed,
 	}, ti)
@@ -2669,7 +2672,7 @@ func (p *ParticipantImpl) newMediaTrack(signalCid string, sdpCid string, ti *liv
 }
 
 func (p *ParticipantImpl) addMediaTrack(signalCid string, sdpCid string, ti *livekit.TrackInfo) *MediaTrack {
-	mt := p.newMediaTrack(signalCid, sdpCid, ti)
+	mt := p.newMediaTrack(signalCid, sdpCid, ti, p.postRtcp)
 
 	// add to published and clean up pending
 	if p.supervisor != nil {

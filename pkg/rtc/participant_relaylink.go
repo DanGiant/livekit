@@ -43,7 +43,7 @@ func (p *ParticipantImpl) AddRelayTrack(ti *livekit.TrackInfo, channels []relayl
 		return nil, ErrRelayTrackWithoutChannel
 	}
 
-	mt := p.newMediaTrack("", "", ti)
+	mt := p.newMediaTrack("", "", ti, p.relayRTCP(channels))
 	kind := webrtc.RTPCodecTypeAudio
 	if ti.Type == livekit.TrackType_VIDEO {
 		kind = webrtc.RTPCodecTypeVideo
@@ -83,6 +83,42 @@ func (p *ParticipantImpl) AddRelayTrack(ti *livekit.TrackInfo, channels []relayl
 		onTrackPublished(p, mt)
 	}
 	return mt, nil
+}
+
+// relayRTCP returns the RTCP handler of a relayed track. There is no PeerConnection to send RTCP to, so the
+// only feedback that matters is a keyframe request (PLI or FIR) from a local subscriber, which is forwarded to
+// the origin node for the TrackChannel whose SSRC it names. Other RTCP is dropped.
+func (p *ParticipantImpl) relayRTCP(channels []relaylink.TrackChannelDTO) func([]rtcp.Packet) {
+	return func(pkts []rtcp.Packet) {
+		if p.params.RelayKeyFrameRequest == nil {
+			return
+		}
+		for _, pkt := range pkts {
+			for _, ssrc := range keyFrameRequestSSRCs(pkt) {
+				for _, ch := range channels {
+					if ch.SSRC == ssrc {
+						p.params.RelayKeyFrameRequest(ch.ChannelID)
+					}
+				}
+			}
+		}
+	}
+}
+
+// keyFrameRequestSSRCs returns the media SSRCs a PLI or FIR asks a keyframe for.
+func keyFrameRequestSSRCs(pkt rtcp.Packet) []uint32 {
+	switch pkt := pkt.(type) {
+	case *rtcp.PictureLossIndication:
+		return []uint32{pkt.MediaSSRC}
+	case *rtcp.FullIntraRequest:
+		ssrcs := make([]uint32, 0, len(pkt.FIR))
+		for _, e := range pkt.FIR {
+			ssrcs = append(ssrcs, e.SSRC)
+		}
+		return ssrcs
+	default:
+		return nil
+	}
 }
 
 // IsRelayLinkTransport reports whether this participant uses TCP FlatBuffer cascading

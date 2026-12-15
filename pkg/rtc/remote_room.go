@@ -49,6 +49,7 @@ type RemoteRoom struct {
 	remoteNodeID         livekit.NodeID
 	relayAddr            string
 	participantRelayings map[livekit.ParticipantID]*participantRelaying
+	channelTracks        map[uint32]types.RelayedTrack // channelTracks maps the TrackChannel of each relayed track to its relay, for KeyFrameRequest from the peer
 	reconcileCh          chan livekit.ParticipantID
 	closeCh              chan struct{}
 	doneCh               chan struct{}
@@ -66,6 +67,7 @@ func NewRemoteRoom(params RemoteRoomParams) *RemoteRoom {
 		remoteNodeID:         params.RemoteNodeID,
 		relayAddr:            params.RelayAddr,
 		participantRelayings: make(map[livekit.ParticipantID]*participantRelaying),
+		channelTracks:        make(map[uint32]types.RelayedTrack),
 		reconcileCh:          make(chan livekit.ParticipantID, 50),
 		closeCh:              make(chan struct{}),
 		doneCh:               make(chan struct{}),
@@ -418,9 +420,9 @@ func (m *RemoteRoom) syncTrackRelays(r *participantRelaying) {
 }
 
 // relayTrack announces a track to the peer with TrackPublish, then starts writing its RTP as MediaRtp.
-// Only audio is relayed for now: video needs the keyframe path first.
+// Audio and single-layer video are relayed. Simulcast video waits for the per-layer channels.
 func (m *RemoteRoom) relayTrack(r *participantRelaying, participant types.LocalParticipant, track types.MediaTrack) {
-	if track.Kind() != livekit.TrackType_AUDIO {
+	if track.Kind() == livekit.TrackType_VIDEO && track.IsSimulcast() {
 		return
 	}
 
@@ -467,11 +469,43 @@ func (m *RemoteRoom) relayTrack(r *participantRelaying, participant types.LocalP
 	}
 	sender.SetBound(true)
 
+	m.lock.Lock()
+	m.channelTracks[channels[0].ChannelID] = relayedTrack
+	m.lock.Unlock()
+
 	r.lock.Lock()
 	r.tracks[track.ID()] = relayedTrack
 	r.lock.Unlock()
 	r.logger.Debugw("track relayed over relay link", "trackID", track.ID(), "remoteNodeID", m.remoteNodeID,
 		"channelID", channels[0].ChannelID)
+
+	// the peer may have missed the keyframe sent before the sender was bound: ask the publisher for one now
+	if track.Kind() == livekit.TrackType_VIDEO {
+		requestKeyFrame(track)
+	}
+}
+
+// RequestKeyFrame handles a KeyFrameRequest from the peer: it asks the publisher of channelID for a keyframe.
+// An unknown channel is ignored, the track may already be gone.
+func (m *RemoteRoom) RequestKeyFrame(channelID uint32) {
+	m.lock.RLock()
+	relayedTrack := m.channelTracks[channelID]
+	m.lock.RUnlock()
+	if relayedTrack == nil {
+		return
+	}
+	requestKeyFrame(relayedTrack.MediaTrack())
+}
+
+// keyFrameRequester is implemented by the local tracks that can ask their publisher for a keyframe.
+type keyFrameRequester interface {
+	RequestKeyFrame()
+}
+
+func requestKeyFrame(track types.MediaTrack) {
+	if kf, ok := track.(keyFrameRequester); ok {
+		kf.RequestKeyFrame()
+	}
 }
 
 // closeTrackRelays stops the RTP of every track relayed for r. The peer drops the tracks with the ParticipantLeave.
@@ -480,6 +514,16 @@ func (m *RemoteRoom) closeTrackRelays(r *participantRelaying) {
 	tracks := r.tracks
 	r.tracks = make(map[livekit.TrackID]types.RelayedTrack)
 	r.lock.Unlock()
+
+	m.lock.Lock()
+	for channelID, relayedTrack := range m.channelTracks {
+		for _, closing := range tracks {
+			if relayedTrack == closing {
+				delete(m.channelTracks, channelID)
+			}
+		}
+	}
+	m.lock.Unlock()
 
 	for _, relayedTrack := range tracks {
 		relayedTrack.MediaTrack().RemoveRelay(m.remoteNodeID, false)

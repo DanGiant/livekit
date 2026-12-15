@@ -208,3 +208,76 @@ func TestRelayLinkFullMesh_ThreeNodesNoReRelayLoop(t *testing.T) {
 			c.seen.count(fbs.EnvelopeBodyTrackPublish) > 1
 	}, 300*time.Millisecond, 20*time.Millisecond)
 }
+
+// Node A publishes a single-layer video track on a video media connection, and B's RelayIn receives its RTP.
+// A keyframe request from a subscriber of B reaches A as a KeyFrameRequest for the channel of that track.
+func TestRelayLinkKeyFrameRequest_VideoReachesOrigin(t *testing.T) {
+	a := newRelayTestNode(t, "alice")
+	b := newRelayTestNode(t, "bob")
+	connectRelayTestNodes(t, a, b)
+
+	roomID := relaylink.RoomID(string(relayIntegrationRoomName))
+	channel := relaylink.TrackChannelDTO{
+		ChannelID:   a.rm.NextRelayChannelID(),
+		MediaConn:   1,
+		SSRC:        5555,
+		Quality:     livekit.VideoQuality_HIGH,
+		MimeType:    webrtc.MimeTypeVP8,
+		PayloadType: 96,
+		ClockRate:   90000,
+	}
+	track := &livekit.TrackInfo{
+		Sid:      "TR_cam",
+		Name:     "cam",
+		Type:     livekit.TrackType_VIDEO,
+		Source:   livekit.TrackSource_CAMERA,
+		MimeType: webrtc.MimeTypeVP8,
+	}
+	publish := relaylink.EncodeTrackPublish(0, relaylink.TrackPublishDTO{
+		RoomID:         roomID,
+		ParticipantSID: a.local.ID(),
+		Track:          track,
+		Channels:       []relaylink.TrackChannelDTO{channel},
+	})
+	require.NoError(t, a.rm.SendRelayEnvelope(b.node.NodeID(), publish))
+
+	var relayed types.MediaTrack
+	require.Eventually(t, func() bool {
+		p := b.room.GetParticipantByID(a.local.ID())
+		if p == nil || len(p.GetPublishedTracks()) != 1 {
+			return false
+		}
+		relayed = p.GetPublishedTracks()[0]
+		return true
+	}, 10*time.Second, 20*time.Millisecond)
+	require.Equal(t, livekit.TrackType_VIDEO, relayed.Kind())
+
+	sender, err := a.rm.NewRelayTrackSender(b.node.NodeID(), roomID, channel)
+	require.NoError(t, err)
+	sender.SetBound(true)
+	const numPackets = 3
+	for seq := uint16(1); seq <= numPackets; seq++ {
+		require.NoError(t, sender.WriteRTP(&rtp.Packet{
+			Header: rtp.Header{
+				Version:        2,
+				PayloadType:    96,
+				SequenceNumber: seq,
+				Timestamp:      uint32(seq) * 3000,
+				SSRC:           5555,
+			},
+			Payload: []byte{0x10, 0x00, 0x00},
+		}, nil))
+	}
+	require.Eventually(t, func() bool {
+		stats := trackStatsOf(relayed)
+		return stats != nil && stats.Packets >= numPackets
+	}, 10*time.Second, 20*time.Millisecond)
+
+	// a subscriber of B needs a keyframe: B asks A for it on the channel
+	keyFrameRequester, ok := relayed.(interface{ RequestKeyFrame() })
+	require.True(t, ok)
+	keyFrameRequester.RequestKeyFrame()
+	require.Eventually(t, func() bool {
+		return a.seen.count(fbs.EnvelopeBodyKeyFrameRequest) >= 1
+	}, 10*time.Second, 20*time.Millisecond)
+}

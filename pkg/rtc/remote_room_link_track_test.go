@@ -15,6 +15,7 @@
 package rtc
 
 import (
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -100,7 +101,7 @@ func TestRemoteRoom_RelaysAudioTrackOnceAfterJoin(t *testing.T) {
 	require.Equal(t, uint32(9), dto.Channels[0].ChannelID)
 	require.Equal(t, uint32(4321), dto.Channels[0].SSRC)
 
-	// video is not relayed yet
+	// a video track without a receiver has no channels yet, so it is not relayed
 	require.Equal(t, 0, video.AddLinkRelayCallCount())
 
 	// further reconcile ticks and publish events do not relay the track again
@@ -114,4 +115,77 @@ func TestRemoteRoom_RelaysAudioTrackOnceAfterJoin(t *testing.T) {
 		return audio.RemoveRelayCallCount() == 1 && mgr.count() == 3
 	}, 3*time.Second, 10*time.Millisecond)
 	require.Equal(t, fbs.EnvelopeBodyParticipantLeave, mgr.at(2).Body.Type)
+}
+
+// keyFrameTrack is a video track that counts keyframe requests, as a MediaTrack does on the publisher.
+type keyFrameTrack struct {
+	*typesfakes.FakeMediaTrack
+	keyFrameRequests atomic.Int32
+}
+
+func (k *keyFrameTrack) RequestKeyFrame() {
+	k.keyFrameRequests.Add(1)
+}
+
+// A single-layer video track is relayed on the video media connection. The publisher is asked for a keyframe
+// once the sender is bound, and a KeyFrameRequest from the peer reaches it for the channel of that track only.
+func TestRemoteRoom_RelaysVideoAndAnswersKeyFrameRequest(t *testing.T) {
+	rm, local := newRemoteRoomForRelayLinkTest(t)
+
+	video := &keyFrameTrack{FakeMediaTrack: &typesfakes.FakeMediaTrack{}}
+	video.IDReturns("TR_cam")
+	video.KindReturns(livekit.TrackType_VIDEO)
+	video.ToProtoReturns(&livekit.TrackInfo{Sid: "TR_cam", Name: "cam", Type: livekit.TrackType_VIDEO})
+	video.RelayChannelsReturns([]relaylink.TrackChannelDTO{{
+		ChannelID:   5,
+		MediaConn:   1,
+		SSRC:        777,
+		Quality:     livekit.VideoQuality_HIGH,
+		MimeType:    webrtc.MimeTypeVP8,
+		PayloadType: 96,
+		ClockRate:   90000,
+	}})
+	video.AddLinkRelayReturns(&RelayedTrack{params: RelayedTrackParams{MediaTrack: video}}, nil)
+
+	local.GetPublishedTracksReturns([]types.MediaTrack{video})
+
+	mgr := &fakeLinkRoomManager{
+		fakeRelayEnvelopeSender: &fakeRelayEnvelopeSender{},
+		writer:                  &fakeMediaWriter{ready: true},
+	}
+	rr := NewRemoteRoom(RemoteRoomParams{
+		Logger:       logger.GetLogger(),
+		RoomManager:  mgr,
+		Room:         rm,
+		RemoteNodeID: "ND_remote",
+	})
+	defer rr.Close()
+
+	rr.AddParticipant(local.ID())
+	require.Eventually(t, func() bool {
+		return mgr.count() == 2 && video.AddLinkRelayCallCount() == 1
+	}, 3*time.Second, 10*time.Millisecond)
+
+	dto, err := relaylink.DecodeTrackPublish(mgr.at(1))
+	require.NoError(t, err)
+	require.Len(t, dto.Channels, 1)
+	require.Equal(t, uint32(1), dto.Channels[0].MediaConn)
+	require.Equal(t, livekit.VideoQuality_HIGH, dto.Channels[0].Quality)
+
+	// the sender is bound: the publisher is asked for a keyframe the peer may have missed
+	require.Eventually(t, func() bool { return video.keyFrameRequests.Load() == 1 }, 3*time.Second, 10*time.Millisecond)
+
+	// a KeyFrameRequest for the channel reaches the publisher, an unknown channel does not
+	rr.RequestKeyFrame(5)
+	require.Equal(t, int32(2), video.keyFrameRequests.Load())
+	rr.RequestKeyFrame(99)
+	require.Equal(t, int32(2), video.keyFrameRequests.Load())
+
+	// once the relay is gone, its channel no longer reaches the publisher
+	rr.RemoveParticipant(local.ID())
+	require.Eventually(t, func() bool {
+		return video.RemoveRelayCallCount() == 1
+	}, 3*time.Second, 10*time.Millisecond)
+	rr.RequestKeyFrame(5)
+	require.Equal(t, int32(2), video.keyFrameRequests.Load())
 }
