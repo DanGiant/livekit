@@ -91,6 +91,10 @@ type RoomManager struct {
 	relayOrigins     map[livekit.ParticipantID]livekit.NodeID
 	// how long RelayIns survive a lost link; zero means defaultRelayLinkGracePeriod
 	relayLinkGrace time.Duration
+	// ensureRelayLinkAsync: one redial loop per remote node, latest advertise addr
+	relayEnsureMu       sync.Mutex
+	relayEnsureInFlight map[livekit.NodeID]struct{}
+	relayEnsureAddrs    map[livekit.NodeID]string
 
 	rooms map[livekit.RoomName]*rtc.Room
 
@@ -1066,44 +1070,113 @@ func (r *RoomManager) AddRemoteNodeToRoom(ctx context.Context, roomName livekit.
 	}
 }
 
+const (
+	relayEnsureAttemptTimeout = 15 * time.Second
+	relayEnsureBackoffMin     = time.Second
+	relayEnsureBackoffMax     = 30 * time.Second
+)
+
 // ensureRelayLinkAsync opens or reuses the TCP FlatBuffer RelayLink for remoteNode.
-// Snapshot exchange is deferred to a later phase; this only establishes the link.
+// The dialing side (lexicographically smaller nodeID) retries with backoff until the link is
+// ready or no local room is shared with remoteNode anymore. Concurrent calls for the same
+// node share one loop and pick up the latest relayAddr. The accepting side only waits for
+// inbound (onReady sends snapshots when the peer connects).
 func (r *RoomManager) ensureRelayLinkAsync(remoteNode livekit.NodeID, relayAddr string, roomName livekit.RoomName) {
 	if r.relayLinkManager == nil {
 		return
 	}
+
+	r.relayEnsureMu.Lock()
+	if r.relayEnsureAddrs == nil {
+		r.relayEnsureAddrs = make(map[livekit.NodeID]string)
+	}
+	if r.relayEnsureInFlight == nil {
+		r.relayEnsureInFlight = make(map[livekit.NodeID]struct{})
+	}
+	if relayAddr != "" {
+		r.relayEnsureAddrs[remoteNode] = relayAddr
+	}
+	if _, busy := r.relayEnsureInFlight[remoteNode]; busy {
+		r.relayEnsureMu.Unlock()
+		return
+	}
+	r.relayEnsureInFlight[remoteNode] = struct{}{}
+	r.relayEnsureMu.Unlock()
+
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
+		defer func() {
+			r.relayEnsureMu.Lock()
+			delete(r.relayEnsureInFlight, remoteNode)
+			r.relayEnsureMu.Unlock()
+		}()
 
 		shouldDial := relaylink.ShouldDial(r.currentNode.NodeID(), remoteNode)
-		link, err := r.relayLinkManager.EnsureLink(ctx, remoteNode, relayAddr)
-		if err != nil {
-			logger.Warnw("relay EnsureLink failed", err,
+		backoff := relayEnsureBackoffMin
+		for attempt := 1; ; attempt++ {
+			if !r.needsRelayLink(remoteNode) {
+				return
+			}
+
+			addr := r.relayEnsureAddr(remoteNode)
+			ctx, cancel := context.WithTimeout(context.Background(), relayEnsureAttemptTimeout)
+			link, err := r.relayLinkManager.EnsureLink(ctx, remoteNode, addr)
+			cancel()
+
+			if link != nil && link.IsReady() {
+				logger.Infow("relay link ready after RoomOnline",
+					"room", roomName,
+					"remoteNode", remoteNode,
+					"relayAddr", addr,
+					"epoch", link.Epoch(),
+					"shouldDial", shouldDial,
+					"attempt", attempt,
+				)
+				return
+			}
+
+			if !shouldDial {
+				logger.Infow("relay link pending inbound dial after RoomOnline",
+					"room", roomName,
+					"remoteNode", remoteNode,
+					"relayAddr", addr,
+					"shouldDial", shouldDial,
+				)
+				return
+			}
+
+			logger.Warnw("relay EnsureLink failed, will retry", err,
 				"room", roomName,
 				"remoteNode", remoteNode,
-				"relayAddr", relayAddr,
+				"relayAddr", addr,
 				"shouldDial", shouldDial,
+				"attempt", attempt,
+				"backoff", backoff,
 			)
-			return
+
+			timer := time.NewTimer(backoff)
+			<-timer.C
+			backoff *= 2
+			if backoff > relayEnsureBackoffMax {
+				backoff = relayEnsureBackoffMax
+			}
 		}
-		if link != nil && link.IsReady() {
-			logger.Infow("relay link ready after RoomOnline",
-				"room", roomName,
-				"remoteNode", remoteNode,
-				"relayAddr", relayAddr,
-				"epoch", link.Epoch(),
-				"shouldDial", shouldDial,
-			)
-			return
-		}
-		logger.Infow("relay link pending inbound dial after RoomOnline",
-			"room", roomName,
-			"remoteNode", remoteNode,
-			"relayAddr", relayAddr,
-			"shouldDial", shouldDial,
-		)
 	}()
+}
+
+// needsRelayLink reports whether any local room still has a RemoteRoom for node.
+func (r *RoomManager) needsRelayLink(node livekit.NodeID) bool {
+	for _, room := range r.roomsSnapshot() {
+		if _, err := room.GetRemoteRoom(node); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *RoomManager) relayEnsureAddr(node livekit.NodeID) string {
+	r.relayEnsureMu.Lock()
+	defer r.relayEnsureMu.Unlock()
+	return r.relayEnsureAddrs[node]
 }
 
 // manages an RTC session for a participant, runs on the RTC node

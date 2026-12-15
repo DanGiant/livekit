@@ -318,6 +318,70 @@ func TestRelayLinkHasParticipants_IgnoresRelayIn(t *testing.T) {
 	require.False(t, b.rm.HasParticipants())
 }
 
+// ensureRelayLinkAsync keeps redialing after a refused connection until the peer listens.
+func TestEnsureRelayLinkAsync_RetriesUntilReady(t *testing.T) {
+	a := newRelayTestNode(t, "alice")
+	b := newRelayTestNode(t, "bob")
+
+	var dialer, acceptor *relayTestNode
+	if relaylink.ShouldDial(a.node.NodeID(), b.node.NodeID()) {
+		dialer, acceptor = a, b
+	} else {
+		dialer, acceptor = b, a
+	}
+
+	// close the acceptor listen port so the first dials fail with connection refused
+	acceptor.rm.relayLinkManager.Stop()
+	closedLn, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	closedAddr := closedLn.Addr().String()
+	require.NoError(t, closedLn.Close())
+
+	ctx := context.Background()
+	dialer.rm.AddRemoteNodeToRoom(ctx, relayIntegrationRoomName, acceptor.node.NodeID(), closedAddr)
+
+	require.Eventually(t, func() bool {
+		dialer.rm.relayEnsureMu.Lock()
+		defer dialer.rm.relayEnsureMu.Unlock()
+		_, busy := dialer.rm.relayEnsureInFlight[acceptor.node.NodeID()]
+		return busy
+	}, 2*time.Second, 10*time.Millisecond)
+
+	// peer comes up on a new address; a concurrent ensure picks up the addr while the loop retries
+	readyLn, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	readyAddr := readyLn.Addr().String()
+	require.NoError(t, readyLn.Close())
+
+	readyMgr, err := relaylink.NewManager(relaylink.ManagerParams{
+		LocalNodeID: acceptor.node.NodeID(),
+		Config: config.RelayTCPConfig{
+			Listen:           readyAddr,
+			VideoConnections: 2,
+		},
+		Keys:     map[string]string{"APItest": "secret-test-value-123456"},
+		OnReady:  acceptor.rm.onRelayLinkReady,
+		OnClosed: acceptor.rm.onRelayLinkClosed,
+		OnEnvelope: func(link *relaylink.Link, env *fbs.RelayEnvelopeT) {
+			acceptor.seen.record(env)
+			acceptor.rm.onRelayEnvelope(link, env)
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, readyMgr.Start())
+	t.Cleanup(readyMgr.Stop)
+	acceptor.rm.relayLinkManager = readyMgr
+	acceptor.addr = readyAddr
+
+	acceptor.rm.AddRemoteNodeToRoom(ctx, relayIntegrationRoomName, dialer.node.NodeID(), dialer.addr)
+	dialer.rm.ensureRelayLinkAsync(acceptor.node.NodeID(), readyAddr, relayIntegrationRoomName)
+
+	require.Eventually(t, func() bool {
+		link := dialer.rm.relayLinkManager.Get(acceptor.node.NodeID())
+		return link != nil && link.IsReady()
+	}, 20*time.Second, 50*time.Millisecond)
+}
+
 // NodeOffline from a shutting-down node drops its RemoteRoom, RelayIns, and RelayLink on peers,
 // while leaving other remote nodes untouched.
 func TestRelayLinkNodeOffline_DropsRemoteNodeAcrossRooms(t *testing.T) {
