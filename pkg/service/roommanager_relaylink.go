@@ -128,6 +128,7 @@ func (r *RoomManager) joinRelayLinkParticipant(room *rtc.Room, origin livekit.No
 		MetricConfig:            r.config.Metric,
 		IsRemoteRelay:           true,
 		TransportMode:           types.TransportModeRelayLink,
+		RelayOriginNodeID:       origin,
 		RelayKeyFrameRequest:    r.relayKeyFrameRequester(origin, relaylink.RoomID(string(room.Name())), pLogger),
 		RelayLayerSubscription:  r.relayLayerSubscriber(origin, relaylink.RoomID(string(room.Name())), pLogger),
 	})

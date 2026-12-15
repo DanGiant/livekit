@@ -169,6 +169,8 @@ type ParticipantParams struct {
 	// TransportMode selects WebRTC PeerConnection vs RelayLink (no TransportManager).
 	// TransportModeRelayLink implies IsRemoteRelay.
 	TransportMode types.TransportMode
+	// RelayOriginNodeID is the node that announced this RelayIn over a RelayLink. Empty for local participants.
+	RelayOriginNodeID livekit.NodeID
 	// RelayKeyFrameRequest asks the node that originates a RelayIn for a keyframe of channelID.
 	// It is called when a local subscriber of a relayed video track needs one (PLI or FIR).
 	RelayKeyFrameRequest func(channelID uint32)
@@ -411,6 +413,11 @@ func (p *ParticipantImpl) IsRecorder() bool {
 func (p *ParticipantImpl) IsAgent() bool {
 	grants := p.grants.Load()
 	return grants.GetParticipantKind() == livekit.ParticipantInfo_AGENT || grants.Video.Agent
+}
+
+// RelayOriginNodeID returns the node that announced this RelayIn, or "" for a local participant.
+func (p *ParticipantImpl) RelayOriginNodeID() livekit.NodeID {
+	return p.params.RelayOriginNodeID
 }
 
 func (p *ParticipantImpl) IsRemoteRelay() bool {

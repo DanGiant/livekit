@@ -22,9 +22,15 @@ import (
 
 // Values of DataPacketRelayDTO.PacketValueType, so a receiver can route without decoding the protobuf.
 const (
-	DataPacketValueUnknown byte = 0
-	DataPacketValueUser    byte = 1
-	DataPacketValueChat    byte = 2
+	DataPacketValueUnknown       byte = 0
+	DataPacketValueUser          byte = 1
+	DataPacketValueChat          byte = 2
+	DataPacketValueStreamHeader  byte = 3
+	DataPacketValueStreamChunk   byte = 4
+	DataPacketValueStreamTrailer byte = 5
+	DataPacketValueRpcRequest    byte = 6
+	DataPacketValueRpcAck        byte = 7
+	DataPacketValueRpcResponse   byte = 8
 )
 
 // DataPacketRelayDTO is the internal form of a DataPacketRelay FlatBuffer body. DataPacketProto is the

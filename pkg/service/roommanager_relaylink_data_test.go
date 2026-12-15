@@ -118,15 +118,16 @@ func TestRelayLinkDataPacket_TargetedIdentityReachesDestinationOnly(t *testing.T
 	require.Empty(t, deliveredTo(t, b.local))
 	require.Empty(t, deliveredTo(t, c.local))
 
-	// addressed to carol: B receives the relay but has no such participant, C delivers it
+	// addressed to carol: only C's link gets the packet, B never sees it
 	sendFromLocal(t, a.local, userPacket("alice", nil, "for carol", "carol"))
 	require.Eventually(t, func() bool {
 		return len(deliveredTo(t, c.local)) == 1
 	}, 10*time.Second, 20*time.Millisecond)
 	require.Equal(t, "for carol", string(deliveredTo(t, c.local)[0].GetUser().GetPayload()))
 	require.Never(t, func() bool {
-		return len(deliveredTo(t, b.local)) > 0
+		return len(deliveredTo(t, b.local)) > 0 || b.seen.count(fbs.EnvelopeBodyDataPacketRelay) > 0
 	}, 300*time.Millisecond, 20*time.Millisecond)
+	require.Equal(t, 1, c.seen.count(fbs.EnvelopeBodyDataPacketRelay))
 }
 
 // A user packet with a nonce that was already delivered is dropped, on the sending node and on the receiving node.
@@ -187,5 +188,157 @@ func TestRelayLinkDataPacket_RefusesSpoofedSender(t *testing.T) {
 	}, 10*time.Second, 20*time.Millisecond)
 	require.Never(t, func() bool {
 		return len(deliveredTo(t, b.local)) > 0
+	}, 300*time.Millisecond, 20*time.Millisecond)
+}
+
+func textStreamPackets(identity livekit.ParticipantIdentity, streamID, text string, destinations ...string) []*livekit.DataPacket {
+	total := uint64(len(text))
+	return []*livekit.DataPacket{
+		{
+			Kind:                  livekit.DataPacket_RELIABLE,
+			ParticipantIdentity:   string(identity),
+			DestinationIdentities: destinations,
+			Value: &livekit.DataPacket_StreamHeader{StreamHeader: &livekit.DataStream_Header{
+				StreamId:    streamID,
+				Timestamp:   time.Now().UnixMilli(),
+				Topic:       "lk.chat",
+				MimeType:    "text/plain",
+				TotalLength: &total,
+				ContentHeader: &livekit.DataStream_Header_TextHeader{
+					TextHeader: &livekit.DataStream_TextHeader{OperationType: livekit.DataStream_CREATE},
+				},
+			}},
+		},
+		{
+			Kind:                  livekit.DataPacket_RELIABLE,
+			ParticipantIdentity:   string(identity),
+			DestinationIdentities: destinations,
+			Value: &livekit.DataPacket_StreamChunk{StreamChunk: &livekit.DataStream_Chunk{
+				StreamId:   streamID,
+				ChunkIndex: 0,
+				Content:    []byte(text),
+			}},
+		},
+		{
+			Kind:                  livekit.DataPacket_RELIABLE,
+			ParticipantIdentity:   string(identity),
+			DestinationIdentities: destinations,
+			Value: &livekit.DataPacket_StreamTrailer{StreamTrailer: &livekit.DataStream_Trailer{
+				StreamId: streamID,
+			}},
+		},
+	}
+}
+
+func rpcRequestPacket(identity, destination, requestID, method, payload string) *livekit.DataPacket {
+	return &livekit.DataPacket{
+		Kind:                  livekit.DataPacket_RELIABLE,
+		ParticipantIdentity:   identity,
+		DestinationIdentities: []string{destination},
+		Value: &livekit.DataPacket_RpcRequest{RpcRequest: &livekit.RpcRequest{
+			Id:                requestID,
+			Method:            method,
+			Payload:           payload,
+			ResponseTimeoutMs: 5000,
+			Version:           1,
+		}},
+	}
+}
+
+func rpcResponsePacket(identity, destination, requestID, payload string) *livekit.DataPacket {
+	return &livekit.DataPacket{
+		Kind:                  livekit.DataPacket_RELIABLE,
+		ParticipantIdentity:   identity,
+		DestinationIdentities: []string{destination},
+		Value: &livekit.DataPacket_RpcResponse{RpcResponse: &livekit.RpcResponse{
+			RequestId: requestID,
+			Value:     &livekit.RpcResponse_Payload{Payload: payload},
+		}},
+	}
+}
+
+// A text DataStream (Header, Chunk, Trailer) of a participant on A reaches B in order over the control connection.
+// A third node that is not a destination does not receive the stream.
+func TestRelayLinkDataPacket_TextStreamReachesPeerInOrder(t *testing.T) {
+	a := newRelayTestNode(t, "alice")
+	b := newRelayTestNode(t, "bob")
+	c := newRelayTestNode(t, "carol")
+	connectRelayTestNodes(t, a, b)
+	connectRelayTestNodes(t, a, c)
+
+	for _, dp := range textStreamPackets("alice", "stream-1", "hello stream", "bob") {
+		sendFromLocal(t, a.local, dp)
+	}
+
+	require.Eventually(t, func() bool {
+		return len(deliveredTo(t, b.local)) == 3
+	}, 10*time.Second, 20*time.Millisecond)
+
+	got := deliveredTo(t, b.local)
+	require.NotNil(t, got[0].GetStreamHeader())
+	require.Equal(t, "stream-1", got[0].GetStreamHeader().GetStreamId())
+	require.Equal(t, "text/plain", got[0].GetStreamHeader().GetMimeType())
+	require.NotNil(t, got[0].GetStreamHeader().GetTextHeader())
+	require.Equal(t, "hello stream", string(got[1].GetStreamChunk().GetContent()))
+	require.Equal(t, "stream-1", got[2].GetStreamTrailer().GetStreamId())
+	require.Equal(t, 3, b.seen.count(fbs.EnvelopeBodyDataPacketRelay))
+
+	require.Never(t, func() bool {
+		return len(deliveredTo(t, c.local)) > 0 || c.seen.count(fbs.EnvelopeBodyDataPacketRelay) > 0
+	}, 300*time.Millisecond, 20*time.Millisecond)
+}
+
+// An RPC request of a participant on A reaches only the destination on B. The response from B reaches A.
+// A third node is not on the path.
+func TestRelayLinkDataPacket_RpcRoundTrip(t *testing.T) {
+	a := newRelayTestNode(t, "alice")
+	b := newRelayTestNode(t, "bob")
+	c := newRelayTestNode(t, "carol")
+	connectRelayTestNodes(t, a, b)
+	connectRelayTestNodes(t, a, c)
+	connectRelayTestNodes(t, b, c)
+
+	sendFromLocal(t, a.local, rpcRequestPacket("alice", "bob", "rpc-1", "greet", `{"n":"alice"}`))
+	require.Eventually(t, func() bool {
+		return len(deliveredTo(t, b.local)) == 1
+	}, 10*time.Second, 20*time.Millisecond)
+
+	req := deliveredTo(t, b.local)[0].GetRpcRequest()
+	require.NotNil(t, req)
+	require.Equal(t, "rpc-1", req.GetId())
+	require.Equal(t, "greet", req.GetMethod())
+	require.Equal(t, `{"n":"alice"}`, req.GetPayload())
+	require.Equal(t, 1, b.seen.count(fbs.EnvelopeBodyDataPacketRelay))
+	require.Zero(t, c.seen.count(fbs.EnvelopeBodyDataPacketRelay))
+
+	sendFromLocal(t, b.local, rpcResponsePacket("bob", "alice", "rpc-1", `{"ok":true}`))
+	require.Eventually(t, func() bool {
+		return len(deliveredTo(t, a.local)) == 1
+	}, 10*time.Second, 20*time.Millisecond)
+
+	resp := deliveredTo(t, a.local)[0].GetRpcResponse()
+	require.NotNil(t, resp)
+	require.Equal(t, "rpc-1", resp.GetRequestId())
+	require.Equal(t, `{"ok":true}`, resp.GetPayload())
+	require.Zero(t, c.seen.count(fbs.EnvelopeBodyDataPacketRelay))
+}
+
+// An RPC without a destination identity is not relayed, and an RPC for a local-only destination stays local.
+func TestRelayLinkDataPacket_RpcRequiresRemoteDestination(t *testing.T) {
+	a := newRelayTestNode(t, "alice")
+	b := newRelayTestNode(t, "bob")
+	connectRelayTestNodes(t, a, b)
+
+	sendFromLocal(t, a.local, &livekit.DataPacket{
+		Kind:                livekit.DataPacket_RELIABLE,
+		ParticipantIdentity: "alice",
+		Value: &livekit.DataPacket_RpcRequest{RpcRequest: &livekit.RpcRequest{
+			Id:     "rpc-none",
+			Method: "noop",
+		}},
+	})
+	sendFromLocal(t, a.local, rpcRequestPacket("alice", "alice", "rpc-self", "noop", ""))
+	require.Never(t, func() bool {
+		return b.seen.count(fbs.EnvelopeBodyDataPacketRelay) > 0
 	}, 300*time.Millisecond, 20*time.Millisecond)
 }

@@ -1428,18 +1428,37 @@ func (r *Room) DeliverRelayedDataPacket(kind livekit.DataPacket_Kind, dp *liveki
 	return BroadcastDataPacketForRoom(r, nil, kind, dp, r.Logger)
 }
 
-// IsRelayableDataPacket reports whether a DataPacket crosses RelayLinks. Only chat and user packets are relayed for now.
+// IsRelayableDataPacket reports whether a DataPacket crosses RelayLinks. Chat, user, DataStream, and RPC are relayed.
+// SipDtmf and Transcription are left for a later step.
 func IsRelayableDataPacket(dp *livekit.DataPacket) bool {
 	switch dp.GetValue().(type) {
-	case *livekit.DataPacket_ChatMessage, *livekit.DataPacket_User:
+	case *livekit.DataPacket_ChatMessage,
+		*livekit.DataPacket_User,
+		*livekit.DataPacket_StreamHeader,
+		*livekit.DataPacket_StreamChunk,
+		*livekit.DataPacket_StreamTrailer,
+		*livekit.DataPacket_RpcRequest,
+		*livekit.DataPacket_RpcAck,
+		*livekit.DataPacket_RpcResponse:
 		return true
 	default:
 		return false
 	}
 }
 
-// relayDataPacketToRemoteRooms sends a DataPacket of a local source to every peer node that shares the room.
-// A packet addressed only to local participants stays on this node.
+// isDirectedDataPacket reports whether dp must name a destination. RPC is never broadcast across nodes.
+func isDirectedDataPacket(dp *livekit.DataPacket) bool {
+	switch dp.GetValue().(type) {
+	case *livekit.DataPacket_RpcRequest, *livekit.DataPacket_RpcAck, *livekit.DataPacket_RpcResponse:
+		return true
+	default:
+		return false
+	}
+}
+
+// relayDataPacketToRemoteRooms sends a DataPacket of a local source to peer nodes that may hold its destinations.
+// Stream Header/Chunk/Trailer keep order because Manager.Send writes the control connection. A packet addressed only
+// to local participants stays on this node. RPC without a destination is not relayed.
 func (r *Room) relayDataPacketToRemoteRooms(source types.LocalParticipant, kind livekit.DataPacket_Kind, dp *livekit.DataPacket) {
 	if !IsRelayableDataPacket(dp) || !r.hasRemoteDestination(dp) {
 		return
@@ -1469,19 +1488,22 @@ func (r *Room) relayDataPacketToRemoteRooms(source types.LocalParticipant, kind 
 		dto.SenderSID = string(source.ID())
 	}
 	for _, remoteRoom := range remoteRooms {
+		if !r.remoteRoomWantsDataPacket(remoteRoom.GetRemoteNodeID(), dp) {
+			continue
+		}
 		if err := remoteRoom.SendDataPacket(dto); err != nil {
 			r.Logger.Debugw("relay data packet failed", "err", err, "remoteNodeID", remoteRoom.GetRemoteNodeID())
 		}
 	}
 }
 
-// hasRemoteDestination reports whether dp may be wanted on a peer node: it is broadcast, or it is addressed to a
-// participant that is not a local one.
+// hasRemoteDestination reports whether dp may be wanted on a peer node: it is broadcast (except RPC), or it is
+// addressed to a participant that is not a local one.
 func (r *Room) hasRemoteDestination(dp *livekit.DataPacket) bool {
 	identities := dp.GetDestinationIdentities()
 	sids := dp.GetUser().GetDestinationSids()
 	if len(identities) == 0 && len(sids) == 0 {
-		return true
+		return !isDirectedDataPacket(dp)
 	}
 	for _, identity := range identities {
 		if p := r.GetParticipant(livekit.ParticipantIdentity(identity)); p == nil || p.IsRemoteRelay() {
@@ -1496,12 +1518,66 @@ func (r *Room) hasRemoteDestination(dp *livekit.DataPacket) bool {
 	return false
 }
 
+// remoteRoomWantsDataPacket reports whether a packet should be sent to remoteNode. Broadcast packets go to every
+// peer. Targeted packets go only to the peer that originated a matching RelayIn, or to every peer when a destination
+// is unknown locally (it may live on any node).
+func (r *Room) remoteRoomWantsDataPacket(remoteNode livekit.NodeID, dp *livekit.DataPacket) bool {
+	identities := dp.GetDestinationIdentities()
+	sids := dp.GetUser().GetDestinationSids()
+	if len(identities) == 0 && len(sids) == 0 {
+		return true
+	}
+	for _, identity := range identities {
+		p := r.GetParticipant(livekit.ParticipantIdentity(identity))
+		if p == nil {
+			return true
+		}
+		if origin := relayOriginOf(p); origin != "" && origin == remoteNode {
+			return true
+		}
+	}
+	for _, sid := range sids {
+		p := r.GetParticipantByID(livekit.ParticipantID(sid))
+		if p == nil {
+			return true
+		}
+		if origin := relayOriginOf(p); origin != "" && origin == remoteNode {
+			return true
+		}
+	}
+	return false
+}
+
+// relayOriginOf returns the announcing node of a RelayIn participant, or "" when the participant is local or the
+// origin is unknown.
+func relayOriginOf(p types.LocalParticipant) livekit.NodeID {
+	if p == nil || !p.IsRemoteRelay() {
+		return ""
+	}
+	if withOrigin, ok := p.(interface{ RelayOriginNodeID() livekit.NodeID }); ok {
+		return withOrigin.RelayOriginNodeID()
+	}
+	return ""
+}
+
 func relayDataPacketValueType(dp *livekit.DataPacket) byte {
 	switch dp.GetValue().(type) {
 	case *livekit.DataPacket_User:
 		return relaylink.DataPacketValueUser
 	case *livekit.DataPacket_ChatMessage:
 		return relaylink.DataPacketValueChat
+	case *livekit.DataPacket_StreamHeader:
+		return relaylink.DataPacketValueStreamHeader
+	case *livekit.DataPacket_StreamChunk:
+		return relaylink.DataPacketValueStreamChunk
+	case *livekit.DataPacket_StreamTrailer:
+		return relaylink.DataPacketValueStreamTrailer
+	case *livekit.DataPacket_RpcRequest:
+		return relaylink.DataPacketValueRpcRequest
+	case *livekit.DataPacket_RpcAck:
+		return relaylink.DataPacketValueRpcAck
+	case *livekit.DataPacket_RpcResponse:
+		return relaylink.DataPacketValueRpcResponse
 	default:
 		return relaylink.DataPacketValueUnknown
 	}
