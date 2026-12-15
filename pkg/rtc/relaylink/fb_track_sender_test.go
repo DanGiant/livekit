@@ -30,6 +30,7 @@ import (
 
 	"github.com/livekit/livekit-server/pkg/config"
 	"github.com/livekit/livekit-server/pkg/rtc/relaylink/fbs"
+	"github.com/livekit/livekit-server/pkg/sfu"
 )
 
 // recordingMediaWriter captures MediaRtp payloads written by FbTrackSender.
@@ -122,7 +123,7 @@ func TestFbTrackSender_WriteRTP(t *testing.T) {
 
 	sender.SetBound(true)
 	require.True(t, sender.IsBound())
-	require.NoError(t, sender.WriteRTP(pkt, nil))
+	require.NoError(t, sender.WriteRTP(pkt, &sfu.SampleWriteOptions{KeyFrame: true}))
 	require.Equal(t, 1, w.count())
 
 	env := w.last()
@@ -135,7 +136,7 @@ func TestFbTrackSender_WriteRTP(t *testing.T) {
 	require.Equal(t, uint32(11), dto.ChannelID)
 	require.Equal(t, byte(0), dto.Layer)
 	require.True(t, dto.Marker)
-	require.False(t, dto.Keyframe)
+	require.True(t, dto.Keyframe)
 	require.NotZero(t, dto.SendTimeUs)
 
 	var roundTrip rtp.Packet

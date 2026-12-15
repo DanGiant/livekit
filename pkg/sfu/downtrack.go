@@ -52,6 +52,8 @@ import (
 
 type SampleWriteOptions struct {
 	AudioLevel *uint8
+	// KeyFrame marks that p carries a video keyframe (used by RelayLink MediaRtp metadata).
+	KeyFrame bool
 }
 
 type LocalTrackSender interface {

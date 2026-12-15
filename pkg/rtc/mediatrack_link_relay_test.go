@@ -143,7 +143,7 @@ func TestMediaTrackRelayChannelsDescribePrimaryCodec(t *testing.T) {
 	require.Equal(t, uint32(48000), ch.ClockRate)
 	require.Equal(t, uint16(2), ch.Channels)
 	require.Equal(t, "audio/opus", ch.MimeType)
-	require.Equal(t, track.HeaderExtensions(), ch.HeaderExtensions)
+	require.Equal(t, relayHeaderExtensions(track.HeaderExtensions()), ch.HeaderExtensions)
 }
 
 // A RED-only publisher has no separate Opus receiver. RelayChannels must still advertise Opus/111,

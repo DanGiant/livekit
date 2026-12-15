@@ -572,7 +572,8 @@ func (d *RelayDownTrack) WriteRTP(extPkt *buffer.ExtPacket, layer int32) error {
 		return nil
 	}
 
-	if err := sender.WriteRTP(extPkt.Packet, nil); err != nil {
+	opts := &SampleWriteOptions{KeyFrame: extPkt != nil && extPkt.KeyFrame}
+	if err := sender.WriteRTP(extPkt.Packet, opts); err != nil {
 		if d.params.IsSimulcast {
 			d.params.Logger.Errorw("Simulcast WriteRTP failed", err, "layer", layer,
 				"PayloadType", extPkt.Packet.PayloadType, "SSRC", extPkt.Packet.SSRC,
@@ -581,7 +582,7 @@ func (d *RelayDownTrack) WriteRTP(extPkt *buffer.ExtPacket, layer int32) error {
 		return err
 	}
 	// once a keyframe of this layer is on the link, stop asking the publisher for another until the layer is re-enabled
-	if extPkt != nil && extPkt.KeyFrame {
+	if opts.KeyFrame {
 		d.markLayerKeyFrameSeen(layer)
 	}
 

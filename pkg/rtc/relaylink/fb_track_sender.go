@@ -117,7 +117,7 @@ func (s *FbTrackSender) Close() {
 }
 
 // WriteRTP marshals p into a MediaRtp FlatBuffer and writes it on the media connection.
-func (s *FbTrackSender) WriteRTP(p *rtp.Packet, _ *sfu.SampleWriteOptions) error {
+func (s *FbTrackSender) WriteRTP(p *rtp.Packet, opts *sfu.SampleWriteOptions) error {
 	if s.closed.Load() {
 		return ErrTrackSenderClosed
 	}
@@ -142,11 +142,15 @@ func (s *FbTrackSender) WriteRTP(p *rtp.Packet, _ *sfu.SampleWriteOptions) error
 	}
 	rtpBytes := buf[:n]
 
+	keyframe := false
+	if opts != nil {
+		keyframe = opts.KeyFrame
+	}
 	dto := MediaRtpDTO{
 		ChannelID:  s.channelID,
 		SendTimeUs: uint64(time.Now().UnixMicro()),
 		Layer:      s.layer,
-		Keyframe:   false,
+		Keyframe:   keyframe,
 		Marker:     p.Marker,
 		RTPPacket:  rtpBytes,
 	}

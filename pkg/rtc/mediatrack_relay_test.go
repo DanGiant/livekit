@@ -28,6 +28,7 @@ import (
 	"github.com/livekit/livekit-server/pkg/rtc/relaylink"
 	"github.com/livekit/livekit-server/pkg/sfu/buffer"
 	"github.com/livekit/livekit-server/pkg/sfu/mime"
+	dd "github.com/livekit/livekit-server/pkg/sfu/rtpextension/dependencydescriptor"
 )
 
 func newRelayMediaTrack(t *testing.T, ti *livekit.TrackInfo) (*MediaTrack, *buffer.Factory) {
@@ -82,6 +83,76 @@ func redRelayTrack(ssrc uint32) *relaylink.RelayTrackRemote {
 	})
 }
 
+func TestRelayHeaderExtensionsDropsDependencyDescriptor(t *testing.T) {
+	exts := []webrtc.RTPHeaderExtensionParameter{
+		{URI: "urn:ietf:params:rtp-hdrext:sdes:mid", ID: 1},
+		{URI: dd.ExtensionURI, ID: 4},
+		{URI: "http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time", ID: 2},
+	}
+	got := relayHeaderExtensions(exts)
+	require.Equal(t, []webrtc.RTPHeaderExtensionParameter{
+		{URI: "urn:ietf:params:rtp-hdrext:sdes:mid", ID: 1},
+		{URI: "http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time", ID: 2},
+	}, got)
+	require.Nil(t, relayHeaderExtensions(nil))
+}
+
+// Relayed video Bind must not enable the DD parser: a packet whose DD extension fails to re-parse
+// would otherwise be dropped before VP8 keyframe detection.
+func TestMediaTrackAddRelayReceiverIgnoresDependencyDescriptor(t *testing.T) {
+	mt, factory := newRelayMediaTrack(t, &livekit.TrackInfo{
+		Sid:  "TR_relay_v",
+		Name: "cam",
+		Type: livekit.TrackType_VIDEO,
+	})
+	track := relaylink.NewRelayTrackRemote(relaylink.RelayTrackRemoteParams{
+		TrackID:  "TR_relay_v",
+		StreamID: "stream",
+		Kind:     webrtc.RTPCodecTypeVideo,
+		Channel: relaylink.TrackChannelDTO{
+			ChannelID:   1,
+			SSRC:        99,
+			MimeType:    webrtc.MimeTypeVP8,
+			PayloadType: 96,
+			ClockRate:   90000,
+			HeaderExtensions: []webrtc.RTPHeaderExtensionParameter{
+				{URI: dd.ExtensionURI, ID: 4},
+				{URI: "http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time", ID: 2},
+			},
+		},
+	})
+
+	_, err := mt.AddRelayReceiver(track)
+	require.NoError(t, err)
+	wr := mt.Receiver(mime.MimeTypeVP8)
+	require.NotNil(t, wr)
+	for _, ext := range wr.HeaderExtensions() {
+		require.NotEqual(t, dd.ExtensionURI, ext.URI)
+	}
+
+	// VP8 keyframe payload: S=1, no X bit, then P=0 (keyframe) in the first payload byte after descriptor
+	pkt := rtp.Packet{
+		Header: rtp.Header{
+			Version:        2,
+			PayloadType:    96,
+			SequenceNumber: 1,
+			Timestamp:      90000,
+			SSRC:           99,
+		},
+		Payload: []byte{0x10, 0x00, 0x00, 0x9d, 0x01, 0x2a},
+	}
+	require.NoError(t, pkt.SetExtension(4, []byte{0xff})) // truncated DD; would fail if the parser were enabled
+	raw, err := pkt.Marshal()
+	require.NoError(t, err)
+
+	buff := factory.GetBuffer(99)
+	require.NotNil(t, buff)
+	_, err = buff.Write(raw)
+	require.NoError(t, err)
+	require.Equal(t, uint32(1), buff.GetStats().Packets)
+	require.Equal(t, uint32(1), buff.GetStats().KeyFrames)
+}
+
 func TestMediaTrackAddRelayReceiverBindsBuffer(t *testing.T) {
 	mt, factory := newRelayMediaTrack(t, &livekit.TrackInfo{
 		Sid:  "TR_relay",
@@ -97,7 +168,7 @@ func TestMediaTrackAddRelayReceiverBindsBuffer(t *testing.T) {
 	wr := mt.Receiver(mime.MimeTypeOpus)
 	require.NotNil(t, wr)
 	require.Equal(t, mime.MimeTypeOpus, wr.Mime())
-	require.Equal(t, track.HeaderExtensions(), wr.HeaderExtensions())
+	require.Equal(t, relayHeaderExtensions(track.HeaderExtensions()), wr.HeaderExtensions())
 
 	buff := factory.GetBuffer(4321)
 	require.NotNil(t, buff)

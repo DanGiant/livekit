@@ -37,6 +37,7 @@ import (
 	"github.com/livekit/livekit-server/pkg/sfu/buffer"
 	"github.com/livekit/livekit-server/pkg/sfu/connectionquality"
 	"github.com/livekit/livekit-server/pkg/sfu/mime"
+	dd "github.com/livekit/livekit-server/pkg/sfu/rtpextension/dependencydescriptor"
 	"github.com/livekit/livekit-server/pkg/telemetry"
 	util "github.com/livekit/mediatransportutil"
 )
@@ -441,6 +442,23 @@ func (t *MediaTrack) AddReceiver(receiver *webrtc.RTPReceiver, track sfu.TrackRe
 	return newCodec
 }
 
+// relayHeaderExtensions drops Dependency Descriptor from the extensions advertised on a TrackChannel.
+// Relayed simulcast is already split per SSRC; enabling the DD parser on RelayIn drops whole RTP packets
+// (including VP8 keyframes) when DD fails to re-parse after the TCP hop.
+func relayHeaderExtensions(exts []webrtc.RTPHeaderExtensionParameter) []webrtc.RTPHeaderExtensionParameter {
+	if len(exts) == 0 {
+		return nil
+	}
+	out := make([]webrtc.RTPHeaderExtensionParameter, 0, len(exts))
+	for _, ext := range exts {
+		if ext.URI == dd.ExtensionURI {
+			continue
+		}
+		out = append(out, ext)
+	}
+	return out
+}
+
 // AddRelayReceiver attaches a stream that arrives over a RelayLink. There is no webrtc.RTPReceiver: the
 // WebRTCReceiver is created with a nil RTPReceiver and takes its header extensions from the TrackChannel,
 // and the Buffer is bound from the TrackChannel's codec, so relayed RTP is parsed like PeerConnection RTP.
@@ -459,6 +477,7 @@ func (t *MediaTrack) AddRelayReceiver(track *relaylink.RelayTrackRemote) (bool, 
 	var newCodec bool
 	mimeType := mime.NormalizeMimeType(track.Codec().MimeType)
 	ti := t.MediaTrackReceiver.TrackInfoClone()
+	headerExts := relayHeaderExtensions(track.HeaderExtensions())
 
 	t.lock.Lock()
 	wr := t.MediaTrackReceiver.Receiver(mimeType)
@@ -475,7 +494,7 @@ func (t *MediaTrack) AddRelayReceiver(track *relaylink.RelayTrackRemote) (bool, 
 			sfu.WithLoadBalanceThreshold(20),
 			sfu.WithStreamTrackers(),
 			sfu.WithForwardStats(t.params.ForwardStats),
-			sfu.WithHeaderExtensions(track.HeaderExtensions()),
+			sfu.WithHeaderExtensions(headerExts),
 		)
 		newWR.OnCloseHandler(func() {
 			t.MediaTrackReceiver.SetClosing()
@@ -519,7 +538,7 @@ func (t *MediaTrack) AddRelayReceiver(track *relaylink.RelayTrackRemote) (bool, 
 	buff.Bind(
 		webrtc.RTPParameters{
 			Codecs:           []webrtc.RTPCodecParameters{track.Codec()},
-			HeaderExtensions: track.HeaderExtensions(),
+			HeaderExtensions: headerExts,
 		},
 		track.Codec().RTPCodecCapability,
 		0,
@@ -612,7 +631,8 @@ func (t *MediaTrack) RelayChannels(alloc func() uint32) []relaylink.TrackChannel
 	}
 
 	mimeType, payloadType, clockRate, channels, fmtp := relayChannelCodec(receiver.Codec())
-	headerExts := receiver.HeaderExtensions()
+	// do not advertise DD on the link: the peer must not enable the DD parser on RelayIn buffers
+	headerExts := relayHeaderExtensions(receiver.HeaderExtensions())
 
 	if t.Kind() == livekit.TrackType_VIDEO && t.IsSimulcast() {
 		wr, ok := receiver.(*sfu.WebRTCReceiver)
