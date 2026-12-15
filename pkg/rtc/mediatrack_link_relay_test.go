@@ -16,7 +16,6 @@ package rtc
 
 import (
 	"context"
-	"errors"
 	"io"
 	"net"
 	"sync"
@@ -44,6 +43,7 @@ type fakeMediaWriter struct {
 	mu       sync.Mutex
 	ready    bool
 	payloads [][]byte
+	envs     []*fbs.RelayEnvelopeT
 }
 
 func (w *fakeMediaWriter) IsReady() bool {
@@ -52,8 +52,11 @@ func (w *fakeMediaWriter) IsReady() bool {
 	return w.ready
 }
 
-func (w *fakeMediaWriter) WriteMedia(_ int, _ *fbs.RelayEnvelopeT) error {
-	return errors.New("fakeMediaWriter: WriteMedia not used")
+func (w *fakeMediaWriter) WriteMedia(_ int, env *fbs.RelayEnvelopeT) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.envs = append(w.envs, env)
+	return nil
 }
 
 func (w *fakeMediaWriter) WriteMediaPayload(_ int, payload []byte) error {

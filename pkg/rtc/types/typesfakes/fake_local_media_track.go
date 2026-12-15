@@ -335,6 +335,17 @@ type FakeLocalMediaTrack struct {
 	revokeDisallowedSubscribersReturnsOnCall map[int]struct {
 		result1 []livekit.ParticipantIdentity
 	}
+	SenderReportDataStub        func(int32) *livekit.RTCPSenderReportState
+	senderReportDataMutex       sync.RWMutex
+	senderReportDataArgsForCall []struct {
+		arg1 int32
+	}
+	senderReportDataReturns struct {
+		result1 *livekit.RTCPSenderReportState
+	}
+	senderReportDataReturnsOnCall map[int]struct {
+		result1 *livekit.RTCPSenderReportState
+	}
 	SetMutedStub        func(bool)
 	setMutedMutex       sync.RWMutex
 	setMutedArgsForCall []struct {
@@ -410,6 +421,18 @@ type FakeLocalMediaTrack struct {
 		result1 error
 	}
 	writeRelayRTPReturnsOnCall map[int]struct {
+		result1 error
+	}
+	WriteRelaySenderReportStub        func(uint32, *livekit.RTCPSenderReportState) error
+	writeRelaySenderReportMutex       sync.RWMutex
+	writeRelaySenderReportArgsForCall []struct {
+		arg1 uint32
+		arg2 *livekit.RTCPSenderReportState
+	}
+	writeRelaySenderReportReturns struct {
+		result1 error
+	}
+	writeRelaySenderReportReturnsOnCall map[int]struct {
 		result1 error
 	}
 	invocations      map[string][][]interface{}
@@ -2124,6 +2147,67 @@ func (fake *FakeLocalMediaTrack) RevokeDisallowedSubscribersReturnsOnCall(i int,
 	}{result1}
 }
 
+func (fake *FakeLocalMediaTrack) SenderReportData(arg1 int32) *livekit.RTCPSenderReportState {
+	fake.senderReportDataMutex.Lock()
+	ret, specificReturn := fake.senderReportDataReturnsOnCall[len(fake.senderReportDataArgsForCall)]
+	fake.senderReportDataArgsForCall = append(fake.senderReportDataArgsForCall, struct {
+		arg1 int32
+	}{arg1})
+	stub := fake.SenderReportDataStub
+	fakeReturns := fake.senderReportDataReturns
+	fake.recordInvocation("SenderReportData", []interface{}{arg1})
+	fake.senderReportDataMutex.Unlock()
+	if stub != nil {
+		return stub(arg1)
+	}
+	if specificReturn {
+		return ret.result1
+	}
+	return fakeReturns.result1
+}
+
+func (fake *FakeLocalMediaTrack) SenderReportDataCallCount() int {
+	fake.senderReportDataMutex.RLock()
+	defer fake.senderReportDataMutex.RUnlock()
+	return len(fake.senderReportDataArgsForCall)
+}
+
+func (fake *FakeLocalMediaTrack) SenderReportDataCalls(stub func(int32) *livekit.RTCPSenderReportState) {
+	fake.senderReportDataMutex.Lock()
+	defer fake.senderReportDataMutex.Unlock()
+	fake.SenderReportDataStub = stub
+}
+
+func (fake *FakeLocalMediaTrack) SenderReportDataArgsForCall(i int) int32 {
+	fake.senderReportDataMutex.RLock()
+	defer fake.senderReportDataMutex.RUnlock()
+	argsForCall := fake.senderReportDataArgsForCall[i]
+	return argsForCall.arg1
+}
+
+func (fake *FakeLocalMediaTrack) SenderReportDataReturns(result1 *livekit.RTCPSenderReportState) {
+	fake.senderReportDataMutex.Lock()
+	defer fake.senderReportDataMutex.Unlock()
+	fake.SenderReportDataStub = nil
+	fake.senderReportDataReturns = struct {
+		result1 *livekit.RTCPSenderReportState
+	}{result1}
+}
+
+func (fake *FakeLocalMediaTrack) SenderReportDataReturnsOnCall(i int, result1 *livekit.RTCPSenderReportState) {
+	fake.senderReportDataMutex.Lock()
+	defer fake.senderReportDataMutex.Unlock()
+	fake.SenderReportDataStub = nil
+	if fake.senderReportDataReturnsOnCall == nil {
+		fake.senderReportDataReturnsOnCall = make(map[int]struct {
+			result1 *livekit.RTCPSenderReportState
+		})
+	}
+	fake.senderReportDataReturnsOnCall[i] = struct {
+		result1 *livekit.RTCPSenderReportState
+	}{result1}
+}
+
 func (fake *FakeLocalMediaTrack) SetMuted(arg1 bool) {
 	fake.setMutedMutex.Lock()
 	fake.setMutedArgsForCall = append(fake.setMutedArgsForCall, struct {
@@ -2563,6 +2647,68 @@ func (fake *FakeLocalMediaTrack) WriteRelayRTPReturnsOnCall(i int, result1 error
 	}{result1}
 }
 
+func (fake *FakeLocalMediaTrack) WriteRelaySenderReport(arg1 uint32, arg2 *livekit.RTCPSenderReportState) error {
+	fake.writeRelaySenderReportMutex.Lock()
+	ret, specificReturn := fake.writeRelaySenderReportReturnsOnCall[len(fake.writeRelaySenderReportArgsForCall)]
+	fake.writeRelaySenderReportArgsForCall = append(fake.writeRelaySenderReportArgsForCall, struct {
+		arg1 uint32
+		arg2 *livekit.RTCPSenderReportState
+	}{arg1, arg2})
+	stub := fake.WriteRelaySenderReportStub
+	fakeReturns := fake.writeRelaySenderReportReturns
+	fake.recordInvocation("WriteRelaySenderReport", []interface{}{arg1, arg2})
+	fake.writeRelaySenderReportMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1
+	}
+	return fakeReturns.result1
+}
+
+func (fake *FakeLocalMediaTrack) WriteRelaySenderReportCallCount() int {
+	fake.writeRelaySenderReportMutex.RLock()
+	defer fake.writeRelaySenderReportMutex.RUnlock()
+	return len(fake.writeRelaySenderReportArgsForCall)
+}
+
+func (fake *FakeLocalMediaTrack) WriteRelaySenderReportCalls(stub func(uint32, *livekit.RTCPSenderReportState) error) {
+	fake.writeRelaySenderReportMutex.Lock()
+	defer fake.writeRelaySenderReportMutex.Unlock()
+	fake.WriteRelaySenderReportStub = stub
+}
+
+func (fake *FakeLocalMediaTrack) WriteRelaySenderReportArgsForCall(i int) (uint32, *livekit.RTCPSenderReportState) {
+	fake.writeRelaySenderReportMutex.RLock()
+	defer fake.writeRelaySenderReportMutex.RUnlock()
+	argsForCall := fake.writeRelaySenderReportArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *FakeLocalMediaTrack) WriteRelaySenderReportReturns(result1 error) {
+	fake.writeRelaySenderReportMutex.Lock()
+	defer fake.writeRelaySenderReportMutex.Unlock()
+	fake.WriteRelaySenderReportStub = nil
+	fake.writeRelaySenderReportReturns = struct {
+		result1 error
+	}{result1}
+}
+
+func (fake *FakeLocalMediaTrack) WriteRelaySenderReportReturnsOnCall(i int, result1 error) {
+	fake.writeRelaySenderReportMutex.Lock()
+	defer fake.writeRelaySenderReportMutex.Unlock()
+	fake.WriteRelaySenderReportStub = nil
+	if fake.writeRelaySenderReportReturnsOnCall == nil {
+		fake.writeRelaySenderReportReturnsOnCall = make(map[int]struct {
+			result1 error
+		})
+	}
+	fake.writeRelaySenderReportReturnsOnCall[i] = struct {
+		result1 error
+	}{result1}
+}
+
 func (fake *FakeLocalMediaTrack) Invocations() map[string][][]interface{} {
 	fake.invocationsMutex.RLock()
 	defer fake.invocationsMutex.RUnlock()
@@ -2634,6 +2780,8 @@ func (fake *FakeLocalMediaTrack) Invocations() map[string][][]interface{} {
 	defer fake.restartMutex.RUnlock()
 	fake.revokeDisallowedSubscribersMutex.RLock()
 	defer fake.revokeDisallowedSubscribersMutex.RUnlock()
+	fake.senderReportDataMutex.RLock()
+	defer fake.senderReportDataMutex.RUnlock()
 	fake.setMutedMutex.RLock()
 	defer fake.setMutedMutex.RUnlock()
 	fake.setRTTMutex.RLock()
@@ -2654,6 +2802,8 @@ func (fake *FakeLocalMediaTrack) Invocations() map[string][][]interface{} {
 	defer fake.updateVideoTrackMutex.RUnlock()
 	fake.writeRelayRTPMutex.RLock()
 	defer fake.writeRelayRTPMutex.RUnlock()
+	fake.writeRelaySenderReportMutex.RLock()
+	defer fake.writeRelaySenderReportMutex.RUnlock()
 	copiedInvocations := map[string][][]interface{}{}
 	for key, value := range fake.invocations {
 		copiedInvocations[key] = value

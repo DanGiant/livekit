@@ -165,6 +165,19 @@ func (s *FbTrackSender) WriteRTP(p *rtp.Packet, _ *sfu.SampleWriteOptions) error
 	return writeErr
 }
 
+// WriteSenderReport sends an RTCP sender report of the layer on the media connection of its RTP. The media
+// connection keeps it in order with the packets it describes. ChannelID is set by the sender.
+func (s *FbTrackSender) WriteSenderReport(dto SenderReportDTO) error {
+	if s.closed.Load() {
+		return ErrTrackSenderClosed
+	}
+	if !s.IsBound() {
+		return ErrTrackSenderNotBound
+	}
+	dto.ChannelID = s.channelID
+	return s.writer.WriteMedia(s.mediaConn, EncodeSenderReport(s.seq.Inc(), s.roomID, dto))
+}
+
 // WriteSample is unused for FlatBuffer media relay.
 func (s *FbTrackSender) WriteSample(_ media.Sample, _ *sfu.SampleWriteOptions) error {
 	return ErrWriteSampleNotSupported

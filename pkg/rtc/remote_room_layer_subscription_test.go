@@ -15,6 +15,7 @@
 package rtc
 
 import (
+	"sync"
 	"testing"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 	"github.com/livekit/protocol/logger"
 
 	"github.com/livekit/livekit-server/pkg/rtc/relaylink"
+	"github.com/livekit/livekit-server/pkg/rtc/relaylink/fbs"
 	"github.com/livekit/livekit-server/pkg/rtc/types"
 	"github.com/livekit/livekit-server/pkg/rtc/types/typesfakes"
 	"github.com/livekit/livekit-server/pkg/sfu"
@@ -177,4 +179,110 @@ func TestRemoteRoom_LayerSubscriptionBeforeRelayApplies(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return dt.MaxSpatialLayer() == 1 && local.UpdateSubscribedQualityCallCount() == 1
 	}, 3*time.Second, 10*time.Millisecond)
+}
+
+// senderReportTrack is a simulcast video track whose publisher reports a sender report per spatial layer.
+type senderReportTrack struct {
+	*keyFrameTrack
+	mu      sync.Mutex
+	reports map[int32]*livekit.RTCPSenderReportState
+}
+
+func (s *senderReportTrack) SenderReportData(layer int32) *livekit.RTCPSenderReportState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.reports[layer]
+}
+
+func (s *senderReportTrack) setReport(layer int32, sr *livekit.RTCPSenderReportState) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reports[layer] = sr
+}
+
+// sentSenderReports decodes the sender reports written to the media writer, in order.
+func sentSenderReports(t *testing.T, w *fakeMediaWriter) []relaylink.SenderReportDTO {
+	t.Helper()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var out []relaylink.SenderReportDTO
+	for _, env := range w.envs {
+		if env.Body.Type != fbs.EnvelopeBodySenderReport {
+			continue
+		}
+		dto, err := relaylink.DecodeSenderReport(env)
+		require.NoError(t, err)
+		out = append(out, dto)
+	}
+	return out
+}
+
+// The publisher's sender report of each layer is sent on that layer's channel, once per new report. A layer the
+// peer does not want is not sent.
+func TestRemoteRoom_SendsSenderReportPerLayer(t *testing.T) {
+	rm, local := newRemoteRoomForRelayLinkTest(t)
+
+	dt := newRelayDownTrackForLayerTest(t, "TR_sim")
+	video := &senderReportTrack{
+		keyFrameTrack: simulcastLayerTrack(dt),
+		reports:       make(map[int32]*livekit.RTCPSenderReportState),
+	}
+	video.AddLinkRelayReturns(&RelayedTrack{params: RelayedTrackParams{MediaTrack: video, DownTrack: dt}}, nil)
+	local.GetPublishedTracksReturns([]types.MediaTrack{video})
+
+	writer := &fakeMediaWriter{ready: true}
+	mgr := &fakeLinkRoomManager{
+		fakeRelayEnvelopeSender: &fakeRelayEnvelopeSender{},
+		writer:                  writer,
+	}
+	rr := NewRemoteRoom(RemoteRoomParams{
+		Logger:       logger.GetLogger(),
+		RoomManager:  mgr,
+		Room:         rm,
+		RemoteNodeID: "ND_remote",
+	})
+	defer rr.Close()
+
+	rr.AddParticipant(local.ID())
+	require.Eventually(t, func() bool {
+		return mgr.count() == 2 && video.AddLinkRelayCallCount() == 1
+	}, 3*time.Second, 10*time.Millisecond)
+
+	sr := func(rtpTime uint32, ntpTime uint64) *livekit.RTCPSenderReportState {
+		return &livekit.RTCPSenderReportState{RtpTimestamp: rtpTime, NtpTimestamp: ntpTime, Packets: 10, Octets: 1000}
+	}
+
+	// the publisher has not reported yet: nothing is sent
+	rr.sendSenderReports()
+	require.Empty(t, sentSenderReports(t, writer))
+
+	// LOW reports: sent on the LOW channel, and not again until it changes
+	video.setReport(0, sr(1000, 111))
+	rr.sendSenderReports()
+	rr.sendSenderReports()
+	got := sentSenderReports(t, writer)
+	require.Len(t, got, 1)
+	require.Equal(t, uint32(10), got[0].ChannelID)
+	require.Equal(t, uint32(1000), got[0].RTPTime)
+	require.Equal(t, uint64(111), got[0].NTPTime)
+	require.Equal(t, uint32(10), got[0].Packets)
+	require.Equal(t, uint32(1000), got[0].Octets)
+
+	// MEDIUM reports, LOW is unchanged: only MEDIUM is sent, on its own channel
+	video.setReport(1, sr(2000, 222))
+	rr.sendSenderReports()
+	got = sentSenderReports(t, writer)
+	require.Len(t, got, 2)
+	require.Equal(t, uint32(11), got[1].ChannelID)
+	require.Equal(t, uint64(222), got[1].NTPTime)
+
+	// the peer no longer wants MEDIUM: its new report is not sent, LOW's new report still is
+	rr.UpdateLayerSubscription("TR_sim", []livekit.VideoQuality{livekit.VideoQuality_LOW})
+	video.setReport(1, sr(3000, 333))
+	video.setReport(0, sr(4000, 444))
+	rr.sendSenderReports()
+	got = sentSenderReports(t, writer)
+	require.Len(t, got, 3)
+	require.Equal(t, uint32(10), got[2].ChannelID)
+	require.Equal(t, uint64(444), got[2].NTPTime)
 }

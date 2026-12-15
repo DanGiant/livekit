@@ -560,6 +560,33 @@ func (t *MediaTrack) WriteRelayRTP(channelID uint32, raw []byte) error {
 	return err
 }
 
+// WriteRelaySenderReport applies a sender report received over channelID to the Buffer of that channel, so the
+// relayed layer is timed like the publisher's own tracks (A/V sync).
+func (t *MediaTrack) WriteRelaySenderReport(channelID uint32, sr *livekit.RTCPSenderReportState) error {
+	if sr == nil {
+		return nil
+	}
+	t.lock.RLock()
+	buff := t.relayBuffers[channelID]
+	t.lock.RUnlock()
+	if buff == nil {
+		return errUnknownRelayChannel
+	}
+
+	buff.SetSenderReportData(sr.RtpTimestamp, sr.NtpTimestamp, sr.Packets, uint32(sr.Octets))
+	return nil
+}
+
+// SenderReportData returns the latest RTCP sender report of spatial layer of the track's primary receiver.
+// It is nil until the publisher has sent one, so there is nothing to relay yet.
+func (t *MediaTrack) SenderReportData(layer int32) *livekit.RTCPSenderReportState {
+	receiver, ok := primaryRelayReceiver(t.Receivers()).(*sfu.WebRTCReceiver)
+	if !ok || receiver == nil {
+		return nil
+	}
+	return receiver.GetSenderReportData(layer)
+}
+
 // relayOpusPayloadType is the Opus PT LiveKit negotiates with Chrome / native clients.
 // RedPrimaryReceiver emits the unwrapped primary with this PT; the peer must advertise the same.
 const relayOpusPayloadType = 111

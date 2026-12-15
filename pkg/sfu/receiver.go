@@ -703,6 +703,15 @@ func (w *WebRTCReceiver) getBuffer(layer int32) *buffer.Buffer {
 	return w.getBufferLocked(layer)
 }
 
+// GetSenderReportData returns the latest RTCP sender report of spatial layer, nil when the layer has none yet.
+func (w *WebRTCReceiver) GetSenderReportData(layer int32) *livekit.RTCPSenderReportState {
+	buff := w.getBuffer(layer)
+	if buff == nil {
+		return nil
+	}
+	return buff.GetSenderReportData()
+}
+
 // LayerSSRCs returns the media SSRC of every active spatial layer, indexed by spatial layer (0 = lowest).
 // Layers with no up-track yet are omitted.
 func (w *WebRTCReceiver) LayerSSRCs() map[int32]uint32 {

@@ -42,10 +42,12 @@ type RemoteRoomParams struct {
 	RelayAddr string
 }
 
-// channelRelayTarget pairs a relayed track with the spatial layer carried by a TrackChannel.
+// channelRelayTarget pairs a relayed track with the spatial layer carried by a TrackChannel, and with the sender
+// that writes the channel's media, which also carries the channel's sender reports.
 type channelRelayTarget struct {
 	relayedTrack types.RelayedTrack
 	layer        int32
+	sender       *relaylink.FbTrackSender
 }
 
 type RemoteRoom struct {
@@ -67,6 +69,9 @@ type RemoteRoom struct {
 	// layerDemand is the highest quality the peer wants of each track, by track ID. It is kept until the track is
 	// closed, so a demand received before the track is relayed still applies once it is.
 	layerDemand map[livekit.TrackID]livekit.VideoQuality
+	// srMu serializes sendSenderReports; lastSenderReport is the NTP time of the last sender report sent per channel
+	srMu             sync.Mutex
+	lastSenderReport map[uint32]uint64
 
 	onParticipantStateChange func(p types.LocalParticipant, state livekit.ParticipantInfo_State)
 	onClose                  []func()
@@ -83,6 +88,7 @@ func NewRemoteRoom(params RemoteRoomParams) *RemoteRoom {
 		participantRelayings: make(map[livekit.ParticipantID]*participantRelaying),
 		channelTracks:        make(map[uint32]channelRelayTarget),
 		layerDemand:          make(map[livekit.TrackID]livekit.VideoQuality),
+		lastSenderReport:     make(map[uint32]uint64),
 		reconcileCh:          make(chan livekit.ParticipantID, 50),
 		closeCh:              make(chan struct{}),
 		doneCh:               make(chan struct{}),
@@ -182,6 +188,7 @@ func (m *RemoteRoom) reconcileWorker() {
 		case <-m.closeCh:
 			return
 		case <-reconcileTicker.C:
+			m.sendSenderReports()
 			m.reconcileParticipantRelayings()
 		case pid := <-m.reconcileCh:
 			m.lock.Lock()
@@ -558,6 +565,7 @@ func (m *RemoteRoom) relayTrack(r *participantRelaying, participant types.LocalP
 		m.channelTracks[cs.channel.ChannelID] = channelRelayTarget{
 			relayedTrack: relayedTrack,
 			layer:        cs.layer,
+			sender:       cs.sender,
 		}
 	}
 	m.lock.Unlock()
@@ -710,6 +718,54 @@ func relayedMaxLayer(track types.MediaTrack, maxQuality livekit.VideoQuality) in
 		return buffer.DefaultMaxLayerSpatial
 	}
 	return layer
+}
+
+// sendSenderReports sends the RTCP sender report of each relayed layer to the peer whenever the publisher has sent a
+// new one, so the peer can time the layer like the publisher's own tracks. A layer the peer does not receive
+// (gated by layer demand) gets none, and a failed send is retried on the next tick.
+func (m *RemoteRoom) sendSenderReports() {
+	m.srMu.Lock()
+	defer m.srMu.Unlock()
+
+	m.lock.RLock()
+	targets := make(map[uint32]channelRelayTarget, len(m.channelTracks))
+	for channelID, target := range m.channelTracks {
+		targets[channelID] = target
+	}
+	m.lock.RUnlock()
+
+	sent := make(map[uint32]uint64, len(targets))
+	for channelID, target := range targets {
+		if target.relayedTrack == nil || target.sender == nil {
+			continue
+		}
+		dt := target.relayedTrack.DownTrack()
+		track := target.relayedTrack.MediaTrack()
+		if dt == nil || track == nil || dt.MaxSpatialLayer() < target.layer {
+			continue
+		}
+
+		sr := track.SenderReportData(target.layer)
+		if sr == nil {
+			continue
+		}
+		if last, ok := m.lastSenderReport[channelID]; ok && last == sr.NtpTimestamp {
+			sent[channelID] = last
+			continue
+		}
+
+		err := target.sender.WriteSenderReport(relaylink.SenderReportDTO{
+			RTPTime: sr.RtpTimestamp,
+			NTPTime: sr.NtpTimestamp,
+			Packets: sr.Packets,
+			Octets:  uint32(sr.Octets),
+		})
+		if err != nil {
+			continue
+		}
+		sent[channelID] = sr.NtpTimestamp
+	}
+	m.lastSenderReport = sent
 }
 
 // keyFrameRequester is implemented by the local tracks that can ask their publisher for a keyframe.

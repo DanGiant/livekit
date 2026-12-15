@@ -122,6 +122,54 @@ func TestMediaTrackAddRelayReceiverBindsBuffer(t *testing.T) {
 	require.Equal(t, uint32(1), buff.GetStats().Packets)
 }
 
+// A sender report received over a channel reaches the buffer of that channel, and the track reports it for its
+// layer, so the relayed layer is timed like the publisher's own (A/V sync).
+func TestMediaTrackRelaySenderReportAppliesToBuffer(t *testing.T) {
+	mt, factory := newRelayMediaTrack(t, &livekit.TrackInfo{
+		Sid:  "TR_relay",
+		Name: "mic",
+		Type: livekit.TrackType_AUDIO,
+	})
+	track := opusRelayTrack(4321)
+	_, err := mt.AddRelayReceiver(track)
+	require.NoError(t, err)
+
+	require.Nil(t, mt.SenderReportData(0))
+
+	// a sender report is only kept once the stream has a packet: MediaRtp and SenderReport share a connection,
+	// so the packet always comes first
+	raw, err := (&rtp.Packet{
+		Header:  rtp.Header{Version: 2, PayloadType: 111, SequenceNumber: 7, Timestamp: 960, SSRC: 4321},
+		Payload: []byte{1, 2, 3},
+	}).Marshal()
+	require.NoError(t, err)
+	require.NoError(t, mt.WriteRelayRTP(track.ChannelID(), raw))
+
+	sr := &livekit.RTCPSenderReportState{
+		RtpTimestamp: 96000,
+		NtpTimestamp: 0xE1A2B3C4D5E6F708,
+		Packets:      5,
+		Octets:       500,
+	}
+	require.NoError(t, mt.WriteRelaySenderReport(track.ChannelID(), sr))
+
+	buff := factory.GetBuffer(4321)
+	require.NotNil(t, buff)
+	got := buff.GetSenderReportData()
+	require.NotNil(t, got)
+	require.Equal(t, sr.RtpTimestamp, got.RtpTimestamp)
+	require.Equal(t, sr.NtpTimestamp, got.NtpTimestamp)
+
+	// the track reports the same state for its layer
+	reported := mt.SenderReportData(0)
+	require.NotNil(t, reported)
+	require.Equal(t, sr.RtpTimestamp, reported.RtpTimestamp)
+	require.Equal(t, sr.NtpTimestamp, reported.NtpTimestamp)
+
+	// a channel this track does not have is an error
+	require.Error(t, mt.WriteRelaySenderReport(track.ChannelID()+1, sr))
+}
+
 func TestMediaTrackAddRelayReceiverSameCodec(t *testing.T) {
 	mt, factory := newRelayMediaTrack(t, &livekit.TrackInfo{
 		Sid:  "TR_relay",

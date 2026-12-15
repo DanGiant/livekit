@@ -418,3 +418,83 @@ func TestRelayLinkLayerSubscription_ReachesOrigin(t *testing.T) {
 		return a.seen.count(fbs.EnvelopeBodyLayerSubscription) >= 1
 	}, 10*time.Second, 20*time.Millisecond)
 }
+
+// Node A sends a sender report for a relayed channel after its RTP, on the same media connection. Node B applies it
+// to the RelayIn track, which reports it for the layer.
+func TestRelayLinkSenderReport_AppliesOnRelayIn(t *testing.T) {
+	a := newRelayTestNode(t, "alice")
+	b := newRelayTestNode(t, "bob")
+	connectRelayTestNodes(t, a, b)
+
+	roomID := relaylink.RoomID(string(relayIntegrationRoomName))
+	channel := relaylink.TrackChannelDTO{
+		ChannelID:   a.rm.NextRelayChannelID(),
+		MediaConn:   1,
+		SSRC:        6666,
+		Quality:     livekit.VideoQuality_HIGH,
+		MimeType:    webrtc.MimeTypeVP8,
+		PayloadType: 96,
+		ClockRate:   90000,
+	}
+	track := &livekit.TrackInfo{
+		Sid:      "TR_sr",
+		Name:     "cam",
+		Type:     livekit.TrackType_VIDEO,
+		Source:   livekit.TrackSource_CAMERA,
+		MimeType: webrtc.MimeTypeVP8,
+	}
+	publish := relaylink.EncodeTrackPublish(0, relaylink.TrackPublishDTO{
+		RoomID:         roomID,
+		ParticipantSID: a.local.ID(),
+		Track:          track,
+		Channels:       []relaylink.TrackChannelDTO{channel},
+	})
+	require.NoError(t, a.rm.SendRelayEnvelope(b.node.NodeID(), publish))
+
+	var relayed types.MediaTrack
+	require.Eventually(t, func() bool {
+		p := b.room.GetParticipantByID(a.local.ID())
+		if p == nil || len(p.GetPublishedTracks()) != 1 {
+			return false
+		}
+		relayed = p.GetPublishedTracks()[0]
+		return true
+	}, 10*time.Second, 20*time.Millisecond)
+
+	sender, err := a.rm.NewRelayTrackSender(b.node.NodeID(), roomID, channel)
+	require.NoError(t, err)
+	sender.SetBound(true)
+	const numPackets = 3
+	for seq := uint16(1); seq <= numPackets; seq++ {
+		require.NoError(t, sender.WriteRTP(&rtp.Packet{
+			Header: rtp.Header{
+				Version:        2,
+				PayloadType:    96,
+				SequenceNumber: seq,
+				Timestamp:      uint32(seq) * 3000,
+				SSRC:           6666,
+			},
+			Payload: []byte{0x10, 0x00, 0x00},
+		}, nil))
+	}
+	require.Eventually(t, func() bool {
+		stats := trackStatsOf(relayed)
+		return stats != nil && stats.Packets >= numPackets
+	}, 10*time.Second, 20*time.Millisecond)
+
+	// nothing is known on B until a sender report arrives
+	require.Nil(t, relayed.SenderReportData(0))
+
+	const rtpTime, ntpTime = 9000, uint64(0xE1A2B3C4D5E6F708)
+	require.NoError(t, sender.WriteSenderReport(relaylink.SenderReportDTO{
+		RTPTime: rtpTime,
+		NTPTime: ntpTime,
+		Packets: numPackets,
+		Octets:  300,
+	}))
+	require.Eventually(t, func() bool {
+		sr := relayed.SenderReportData(0)
+		return sr != nil && sr.NtpTimestamp == ntpTime
+	}, 10*time.Second, 20*time.Millisecond)
+	require.Equal(t, uint32(rtpTime), relayed.SenderReportData(0).RtpTimestamp)
+}

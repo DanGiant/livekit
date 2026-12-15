@@ -545,6 +545,10 @@ type MediaTrack interface {
 	RelayChannels(alloc func() uint32) []relaylink.TrackChannelDTO
 	// WriteRelayRTP feeds a packet received over a RelayLink channel into the track
 	WriteRelayRTP(channelID uint32, raw []byte) error
+	// SenderReportData returns the latest RTCP sender report of a spatial layer, nil when there is none
+	SenderReportData(layer int32) *livekit.RTCPSenderReportState
+	// WriteRelaySenderReport applies a sender report received over a RelayLink channel to the channel's buffer
+	WriteRelaySenderReport(channelID uint32, sr *livekit.RTCPSenderReportState) error
 
 	// returns quality information that's appropriate for width & height
 	GetQualityForDimension(width, height uint32) livekit.VideoQuality

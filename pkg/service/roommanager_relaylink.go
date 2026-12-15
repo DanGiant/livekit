@@ -300,6 +300,14 @@ func (r *RoomManager) onRelayEnvelope(link *relaylink.Link, env *fbs.RelayEnvelo
 		}
 		r.routeMediaRtp(origin, env.RoomId, dto)
 
+	case fbs.EnvelopeBodySenderReport:
+		dto, err := relaylink.DecodeSenderReport(env)
+		if err != nil {
+			logger.Debugw("relay: bad SenderReport", "err", err)
+			return
+		}
+		r.routeSenderReport(origin, env.RoomId, dto)
+
 	default:
 		// other room-state bodies are handled by later phases
 	}
@@ -370,6 +378,24 @@ func (r *RoomManager) applyLayerSubscription(ctx context.Context, roomName livek
 		return
 	}
 	remoteRoom.UpdateLayerSubscription(livekit.TrackID(dto.TrackSID), dto.Qualities)
+}
+
+// routeSenderReport applies a sender report to the RelayIn buffer of its channel. A channel that is not published
+// (yet, or any more) is ignored.
+func (r *RoomManager) routeSenderReport(origin livekit.NodeID, roomID uint32, dto relaylink.SenderReportDTO) {
+	v, ok := r.relayRoutes.Load(relayRouteKey{origin: origin, roomID: roomID, channelID: dto.ChannelID})
+	if !ok {
+		return
+	}
+	sr := &livekit.RTCPSenderReportState{
+		RtpTimestamp: dto.RTPTime,
+		NtpTimestamp: dto.NTPTime,
+		Packets:      dto.Packets,
+		Octets:       uint64(dto.Octets),
+	}
+	if err := v.(types.MediaTrack).WriteRelaySenderReport(dto.ChannelID, sr); err != nil {
+		logger.Debugw("relay: apply SenderReport failed", "err", err, "channelID", dto.ChannelID)
+	}
 }
 
 // routeMediaRtp feeds an RTP packet to the RelayIn track of its channel. A packet of a channel that is not
