@@ -256,33 +256,33 @@ func TestRemoteRoom_SendsSenderReportPerLayer(t *testing.T) {
 	rr.sendSenderReports()
 	require.Empty(t, sentSenderReports(t, writer))
 
-	// LOW reports: sent on the LOW channel, and not again until it changes
+	// LOW reports: resent every tick so a late RelayIn buffer still receives a SenderReport
 	video.setReport(0, sr(1000, 111))
 	rr.sendSenderReports()
 	rr.sendSenderReports()
 	got := sentSenderReports(t, writer)
-	require.Len(t, got, 1)
+	require.Len(t, got, 2)
 	require.Equal(t, uint32(10), got[0].ChannelID)
 	require.Equal(t, uint32(1000), got[0].RTPTime)
 	require.Equal(t, uint64(111), got[0].NTPTime)
 	require.Equal(t, uint32(10), got[0].Packets)
 	require.Equal(t, uint32(1000), got[0].Octets)
+	require.Equal(t, got[0], got[1])
 
-	// MEDIUM reports, LOW is unchanged: only MEDIUM is sent, on its own channel
+	// MEDIUM reports: both LOW and MEDIUM are sent on their own channels
 	video.setReport(1, sr(2000, 222))
 	rr.sendSenderReports()
 	got = sentSenderReports(t, writer)
-	require.Len(t, got, 2)
-	require.Equal(t, uint32(11), got[1].ChannelID)
-	require.Equal(t, uint64(222), got[1].NTPTime)
+	require.Len(t, got, 4)
+	require.ElementsMatch(t, []uint32{10, 11}, []uint32{got[2].ChannelID, got[3].ChannelID})
 
-	// the peer no longer wants MEDIUM: its new report is not sent, LOW's new report still is
+	// the peer no longer wants MEDIUM: only LOW is sent
 	rr.UpdateLayerSubscription("TR_sim", []livekit.VideoQuality{livekit.VideoQuality_LOW})
 	video.setReport(1, sr(3000, 333))
 	video.setReport(0, sr(4000, 444))
 	rr.sendSenderReports()
 	got = sentSenderReports(t, writer)
-	require.Len(t, got, 3)
-	require.Equal(t, uint32(10), got[2].ChannelID)
-	require.Equal(t, uint64(444), got[2].NTPTime)
+	require.Len(t, got, 5)
+	require.Equal(t, uint32(10), got[4].ChannelID)
+	require.Equal(t, uint64(444), got[4].NTPTime)
 }

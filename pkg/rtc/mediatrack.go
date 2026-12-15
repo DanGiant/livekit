@@ -630,17 +630,22 @@ func (t *MediaTrack) RelayChannels(alloc func() uint32) []relaylink.TrackChannel
 			if !exists {
 				continue
 			}
+			quality := buffer.SpatialLayerToVideoQuality(layer, ti)
+			width, height, bitrate := videoLayerDimensions(ti, quality)
 			dtos = append(dtos, relaylink.TrackChannelDTO{
 				ChannelID:        alloc(),
 				MediaConn:        relayVideoMediaConn,
 				SSRC:             ssrc,
-				Quality:          buffer.SpatialLayerToVideoQuality(layer, ti),
+				Quality:          quality,
 				MimeType:         mimeType,
 				PayloadType:      payloadType,
 				ClockRate:        clockRate,
 				Channels:         channels,
 				Fmtp:             fmtp,
 				HeaderExtensions: headerExts,
+				Width:            width,
+				Height:           height,
+				Bitrate:          bitrate,
 			})
 		}
 		return dtos
@@ -661,8 +666,27 @@ func (t *MediaTrack) RelayChannels(alloc func() uint32) []relaylink.TrackChannel
 		// a single-layer video track is one channel on a video media connection, at HIGH quality
 		ch.MediaConn = relayVideoMediaConn
 		ch.Quality = livekit.VideoQuality_HIGH
+		ti := t.MediaTrackReceiver.TrackInfo()
+		ch.Width, ch.Height, ch.Bitrate = videoLayerDimensions(ti, ch.Quality)
+		if ch.Width == 0 {
+			ch.Width = ti.GetWidth()
+			ch.Height = ti.GetHeight()
+		}
 	}
 	return []relaylink.TrackChannelDTO{ch}
+}
+
+// videoLayerDimensions returns width/height/bitrate of the VideoLayer matching quality on ti.
+func videoLayerDimensions(ti *livekit.TrackInfo, quality livekit.VideoQuality) (width, height, bitrate uint32) {
+	if ti == nil {
+		return 0, 0, 0
+	}
+	for _, layer := range ti.Layers {
+		if layer != nil && layer.Quality == quality {
+			return layer.Width, layer.Height, layer.Bitrate
+		}
+	}
+	return 0, 0, 0
 }
 
 // RequestKeyFrame asks the publisher for a keyframe of a video track's spatial layer, for a RelayLink peer

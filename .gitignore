@@ -33,3 +33,6 @@ tools/bin/
 
 # Mage compiled binary cache (when MAGEFILE_CACHE is set under repo)
 .magefile/
+
+# Local runtime logs / scratch files
+tmp/

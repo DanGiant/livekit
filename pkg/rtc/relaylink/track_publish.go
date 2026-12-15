@@ -71,5 +71,40 @@ func DecodeTrackPublish(env *fbs.RelayEnvelopeT) (TrackPublishDTO, error) {
 	if len(dto.Channels) == 0 {
 		return TrackPublishDTO{}, ErrNoTrackChannels
 	}
+	// channels carry the live SSRC and layer dimensions; merge them into Track.Layers
+	enrichTrackLayersFromChannels(dto.Track, dto.Channels)
 	return dto, nil
+}
+
+// enrichTrackLayersFromChannels fills TrackInfo.Layers with SSRC/width/height/bitrate from channels.
+func enrichTrackLayersFromChannels(track *livekit.TrackInfo, channels []TrackChannelDTO) {
+	if track == nil || len(channels) == 0 {
+		return
+	}
+	byQuality := make(map[livekit.VideoQuality]*livekit.VideoLayer, len(track.Layers))
+	for _, layer := range track.Layers {
+		if layer != nil {
+			byQuality[layer.Quality] = layer
+		}
+	}
+	for _, ch := range channels {
+		layer := byQuality[ch.Quality]
+		if layer == nil {
+			layer = &livekit.VideoLayer{Quality: ch.Quality}
+			track.Layers = append(track.Layers, layer)
+			byQuality[ch.Quality] = layer
+		}
+		if ch.SSRC != 0 {
+			layer.Ssrc = ch.SSRC
+		}
+		if ch.Width != 0 {
+			layer.Width = ch.Width
+		}
+		if ch.Height != 0 {
+			layer.Height = ch.Height
+		}
+		if ch.Bitrate != 0 {
+			layer.Bitrate = ch.Bitrate
+		}
+	}
 }

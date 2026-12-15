@@ -17,6 +17,9 @@ type TrackChannelT struct {
 	Channels uint32 `json:"channels"`
 	Fmtp string `json:"fmtp"`
 	HeaderExtensions []*HeaderExtensionT `json:"header_extensions"`
+	Width uint32 `json:"width"`
+	Height uint32 `json:"height"`
+	Bitrate uint32 `json:"bitrate"`
 }
 
 func (t *TrackChannelT) Pack(builder *flatbuffers.Builder) flatbuffers.UOffsetT {
@@ -55,6 +58,9 @@ func (t *TrackChannelT) Pack(builder *flatbuffers.Builder) flatbuffers.UOffsetT 
 	TrackChannelAddChannels(builder, t.Channels)
 	TrackChannelAddFmtp(builder, fmtpOffset)
 	TrackChannelAddHeaderExtensions(builder, headerExtensionsOffset)
+	TrackChannelAddWidth(builder, t.Width)
+	TrackChannelAddHeight(builder, t.Height)
+	TrackChannelAddBitrate(builder, t.Bitrate)
 	return TrackChannelEnd(builder)
 }
 
@@ -75,6 +81,9 @@ func (rcv *TrackChannel) UnPackTo(t *TrackChannelT) {
 		rcv.HeaderExtensions(&x, j)
 		t.HeaderExtensions[j] = x.UnPack()
 	}
+	t.Width = rcv.Width()
+	t.Height = rcv.Height()
+	t.Bitrate = rcv.Bitrate()
 }
 
 func (rcv *TrackChannel) UnPack() *TrackChannelT {
@@ -241,8 +250,44 @@ func (rcv *TrackChannel) HeaderExtensionsLength() int {
 	return 0
 }
 
+func (rcv *TrackChannel) Width() uint32 {
+	o := flatbuffers.UOffsetT(rcv._tab.Offset(24))
+	if o != 0 {
+		return rcv._tab.GetUint32(o + rcv._tab.Pos)
+	}
+	return 0
+}
+
+func (rcv *TrackChannel) MutateWidth(n uint32) bool {
+	return rcv._tab.MutateUint32Slot(24, n)
+}
+
+func (rcv *TrackChannel) Height() uint32 {
+	o := flatbuffers.UOffsetT(rcv._tab.Offset(26))
+	if o != 0 {
+		return rcv._tab.GetUint32(o + rcv._tab.Pos)
+	}
+	return 0
+}
+
+func (rcv *TrackChannel) MutateHeight(n uint32) bool {
+	return rcv._tab.MutateUint32Slot(26, n)
+}
+
+func (rcv *TrackChannel) Bitrate() uint32 {
+	o := flatbuffers.UOffsetT(rcv._tab.Offset(28))
+	if o != 0 {
+		return rcv._tab.GetUint32(o + rcv._tab.Pos)
+	}
+	return 0
+}
+
+func (rcv *TrackChannel) MutateBitrate(n uint32) bool {
+	return rcv._tab.MutateUint32Slot(28, n)
+}
+
 func TrackChannelStart(builder *flatbuffers.Builder) {
-	builder.StartObject(10)
+	builder.StartObject(13)
 }
 func TrackChannelAddChannelId(builder *flatbuffers.Builder, channelId uint32) {
 	builder.PrependUint32Slot(0, channelId, 0)
@@ -276,6 +321,15 @@ func TrackChannelAddHeaderExtensions(builder *flatbuffers.Builder, headerExtensi
 }
 func TrackChannelStartHeaderExtensionsVector(builder *flatbuffers.Builder, numElems int) flatbuffers.UOffsetT {
 	return builder.StartVector(4, numElems, 4)
+}
+func TrackChannelAddWidth(builder *flatbuffers.Builder, width uint32) {
+	builder.PrependUint32Slot(10, width, 0)
+}
+func TrackChannelAddHeight(builder *flatbuffers.Builder, height uint32) {
+	builder.PrependUint32Slot(11, height, 0)
+}
+func TrackChannelAddBitrate(builder *flatbuffers.Builder, bitrate uint32) {
+	builder.PrependUint32Slot(12, bitrate, 0)
 }
 func TrackChannelEnd(builder *flatbuffers.Builder) flatbuffers.UOffsetT {
 	return builder.EndObject()

@@ -157,11 +157,17 @@ func TrackInfoToFb(t *livekit.TrackInfo) *fbs.TrackInfoFbT {
 		MimeType:  t.MimeType,
 	}
 	for i, layer := range t.Layers {
+		if layer == nil {
+			continue
+		}
 		fb.Layers = append(fb.Layers, &fbs.TrackChannelT{
 			ChannelId: uint32(i + 1),
 			Ssrc:      layer.Ssrc,
 			Quality:   fbs.VideoQuality(layer.Quality),
 			MimeType:  t.MimeType,
+			Width:     layer.Width,
+			Height:    layer.Height,
+			Bitrate:   layer.Bitrate,
 		})
 	}
 	return fb
@@ -186,12 +192,19 @@ func TrackInfoFromFb(fb *fbs.TrackInfoFbT) *livekit.TrackInfo {
 		if ch == nil {
 			continue
 		}
-		t.Layers = append(t.Layers, &livekit.VideoLayer{
-			Quality: livekit.VideoQuality(ch.Quality),
-			Ssrc:    ch.Ssrc,
-		})
+		t.Layers = append(t.Layers, videoLayerFromTrackChannel(ch))
 	}
 	return t
+}
+
+func videoLayerFromTrackChannel(ch *fbs.TrackChannelT) *livekit.VideoLayer {
+	return &livekit.VideoLayer{
+		Quality: livekit.VideoQuality(ch.Quality),
+		Ssrc:    ch.Ssrc,
+		Width:   ch.Width,
+		Height:  ch.Height,
+		Bitrate: ch.Bitrate,
+	}
 }
 
 func trackPublishToFb(roomID uint32, participantSID string, t *livekit.TrackInfo) *fbs.TrackPublishT {
@@ -222,10 +235,7 @@ func trackPublishFromFb(tp *fbs.TrackPublishT) *livekit.TrackInfo {
 			if ch == nil {
 				continue
 			}
-			t.Layers = append(t.Layers, &livekit.VideoLayer{
-				Quality: livekit.VideoQuality(ch.Quality),
-				Ssrc:    ch.Ssrc,
-			})
+			t.Layers = append(t.Layers, videoLayerFromTrackChannel(ch))
 		}
 	}
 	return t

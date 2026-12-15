@@ -43,6 +43,10 @@ table TrackChannel {
   channels:uint;
   fmtp:string;
   header_extensions:[HeaderExtension];
+  // optional VideoLayer metadata so RelayIn TrackInfo.layers keep width/height/bitrate
+  width:uint;
+  height:uint;
+  bitrate:uint;
 }
 
 table ParticipantInfoFb {

@@ -57,6 +57,41 @@ func TestTrackPublishRoundTrip(t *testing.T) {
 	require.Equal(t, in.Channels, out.Channels)
 }
 
+func TestTrackPublish_VideoLayersKeepDimensions(t *testing.T) {
+	in := TrackPublishDTO{
+		RoomID:         9,
+		ParticipantSID: "PA_bob",
+		Track: &livekit.TrackInfo{
+			Sid:       "TR_cam",
+			Type:      livekit.TrackType_VIDEO,
+			Source:    livekit.TrackSource_CAMERA,
+			Width:     1280,
+			Height:    720,
+			Simulcast: true,
+			MimeType:  "video/VP8",
+			Layers: []*livekit.VideoLayer{
+				{Quality: livekit.VideoQuality_LOW, Width: 320, Height: 180, Bitrate: 160000, Ssrc: 1},
+				{Quality: livekit.VideoQuality_HIGH, Width: 1280, Height: 720, Bitrate: 1700000, Ssrc: 3},
+			},
+		},
+		Channels: []TrackChannelDTO{
+			{ChannelID: 10, MediaConn: 1, SSRC: 1, Quality: livekit.VideoQuality_LOW, MimeType: "video/VP8", PayloadType: 96, ClockRate: 90000, Width: 320, Height: 180, Bitrate: 160000},
+			{ChannelID: 12, MediaConn: 1, SSRC: 3, Quality: livekit.VideoQuality_HIGH, MimeType: "video/VP8", PayloadType: 96, ClockRate: 90000, Width: 1280, Height: 720, Bitrate: 1700000},
+		},
+	}
+
+	out, err := DecodeTrackPublish(EncodeTrackPublish(1, in))
+	require.NoError(t, err)
+	require.Len(t, out.Track.Layers, 2)
+	require.Equal(t, uint32(320), out.Track.Layers[0].Width)
+	require.Equal(t, uint32(180), out.Track.Layers[0].Height)
+	require.Equal(t, uint32(160000), out.Track.Layers[0].Bitrate)
+	require.Equal(t, uint32(1), out.Track.Layers[0].Ssrc)
+	require.Equal(t, uint32(1280), out.Track.Layers[1].Width)
+	require.Equal(t, uint32(1700000), out.Track.Layers[1].Bitrate)
+	require.Equal(t, in.Channels, out.Channels)
+}
+
 func TestDecodeTrackPublishRejectsIncomplete(t *testing.T) {
 	noTrack := EncodeTrackPublish(0, TrackPublishDTO{RoomID: 1, Channels: []TrackChannelDTO{opusChannelForTest()}})
 	noTrack.Body.Value.(*fbs.TrackPublishT).Track = nil

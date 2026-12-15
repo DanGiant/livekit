@@ -69,9 +69,8 @@ type RemoteRoom struct {
 	// layerDemand is the highest quality the peer wants of each track, by track ID. It is kept until the track is
 	// closed, so a demand received before the track is relayed still applies once it is.
 	layerDemand map[livekit.TrackID]livekit.VideoQuality
-	// srMu serializes sendSenderReports; lastSenderReport is the NTP time of the last sender report sent per channel
-	srMu             sync.Mutex
-	lastSenderReport map[uint32]uint64
+	// srMu serializes sendSenderReports
+	srMu sync.Mutex
 
 	onParticipantStateChange func(p types.LocalParticipant, state livekit.ParticipantInfo_State)
 	onClose                  []func()
@@ -88,7 +87,6 @@ func NewRemoteRoom(params RemoteRoomParams) *RemoteRoom {
 		participantRelayings: make(map[livekit.ParticipantID]*participantRelaying),
 		channelTracks:        make(map[uint32]channelRelayTarget),
 		layerDemand:          make(map[livekit.TrackID]livekit.VideoQuality),
-		lastSenderReport:     make(map[uint32]uint64),
 		reconcileCh:          make(chan livekit.ParticipantID, 50),
 		closeCh:              make(chan struct{}),
 		doneCh:               make(chan struct{}),
@@ -591,6 +589,9 @@ func (m *RemoteRoom) relayTrack(r *participantRelaying, participant types.LocalP
 			requestKeyFrame(track, cs.layer)
 		}
 	}
+	// push the current sender reports immediately so the peer can switch simulcast layers without waiting
+	// for the next reconcile tick
+	m.sendSenderReports()
 }
 
 func spatialLayerForChannel(isSimulcast bool, ti *livekit.TrackInfo, ch relaylink.TrackChannelDTO) int32 {
@@ -734,8 +735,7 @@ func (m *RemoteRoom) sendSenderReports() {
 	}
 	m.lock.RUnlock()
 
-	sent := make(map[uint32]uint64, len(targets))
-	for channelID, target := range targets {
+	for _, target := range targets {
 		if target.relayedTrack == nil || target.sender == nil {
 			continue
 		}
@@ -749,23 +749,16 @@ func (m *RemoteRoom) sendSenderReports() {
 		if sr == nil {
 			continue
 		}
-		if last, ok := m.lastSenderReport[channelID]; ok && last == sr.NtpTimestamp {
-			sent[channelID] = last
-			continue
-		}
-
-		err := target.sender.WriteSenderReport(relaylink.SenderReportDTO{
+		// Always send on each reconcile tick (~1s). Deduping by NTP left RelayIn without a
+		// SenderReport when the peer's buffer was not yet initialized, which blocks simulcast
+		// layer switches ("unavailable layer ref") and causes continuous layer-lock PLIs.
+		_ = target.sender.WriteSenderReport(relaylink.SenderReportDTO{
 			RTPTime: sr.RtpTimestamp,
 			NTPTime: sr.NtpTimestamp,
 			Packets: sr.Packets,
 			Octets:  uint32(sr.Octets),
 		})
-		if err != nil {
-			continue
-		}
-		sent[channelID] = sr.NtpTimestamp
 	}
-	m.lastSenderReport = sent
 }
 
 // keyFrameRequester is implemented by the local tracks that can ask their publisher for a keyframe.

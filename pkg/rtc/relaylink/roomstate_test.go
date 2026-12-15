@@ -53,8 +53,8 @@ func sampleParticipant() *livekit.ParticipantInfo {
 				Simulcast: true,
 				MimeType:  "video/VP8",
 				Layers: []*livekit.VideoLayer{
-					{Quality: livekit.VideoQuality_LOW, Ssrc: 111},
-					{Quality: livekit.VideoQuality_HIGH, Ssrc: 222},
+					{Quality: livekit.VideoQuality_LOW, Width: 320, Height: 180, Bitrate: 160000, Ssrc: 111},
+					{Quality: livekit.VideoQuality_HIGH, Width: 1280, Height: 720, Bitrate: 1700000, Ssrc: 222},
 				},
 			},
 			{
@@ -113,7 +113,13 @@ func TestTrackInfo_RoundTrip(t *testing.T) {
 	require.Len(t, out.Layers, 2)
 	require.Equal(t, livekit.VideoQuality_LOW, out.Layers[0].Quality)
 	require.Equal(t, uint32(111), out.Layers[0].Ssrc)
+	require.Equal(t, uint32(320), out.Layers[0].Width)
+	require.Equal(t, uint32(180), out.Layers[0].Height)
+	require.Equal(t, uint32(160000), out.Layers[0].Bitrate)
 	require.Equal(t, livekit.VideoQuality_HIGH, out.Layers[1].Quality)
+	require.Equal(t, uint32(1280), out.Layers[1].Width)
+	require.Equal(t, uint32(720), out.Layers[1].Height)
+	require.Equal(t, uint32(1700000), out.Layers[1].Bitrate)
 }
 
 func TestEncodeDecode_RoomSnapshot(t *testing.T) {

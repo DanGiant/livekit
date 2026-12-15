@@ -37,6 +37,10 @@ type TrackChannelDTO struct {
 	Channels         uint16
 	Fmtp             string
 	HeaderExtensions []webrtc.RTPHeaderExtensionParameter
+	// Width/Height/Bitrate are the VideoLayer fields of this quality; RelayIn restores them on TrackInfo.layers.
+	Width   uint32
+	Height  uint32
+	Bitrate uint32
 }
 
 // TrackChannelToFb converts ch to its FlatBuffer table.
@@ -51,6 +55,9 @@ func TrackChannelToFb(ch TrackChannelDTO) *fbs.TrackChannelT {
 		ClockRate:   ch.ClockRate,
 		Channels:    uint32(ch.Channels),
 		Fmtp:        ch.Fmtp,
+		Width:       ch.Width,
+		Height:      ch.Height,
+		Bitrate:     ch.Bitrate,
 	}
 	for _, ext := range ch.HeaderExtensions {
 		fb.HeaderExtensions = append(fb.HeaderExtensions, &fbs.HeaderExtensionT{
@@ -73,6 +80,9 @@ func TrackChannelFromFb(fb *fbs.TrackChannelT) TrackChannelDTO {
 		ClockRate:   fb.ClockRate,
 		Channels:    uint16(fb.Channels),
 		Fmtp:        fb.Fmtp,
+		Width:       fb.Width,
+		Height:      fb.Height,
+		Bitrate:     fb.Bitrate,
 	}
 	for _, ext := range fb.HeaderExtensions {
 		if ext == nil {
