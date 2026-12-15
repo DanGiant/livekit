@@ -1428,8 +1428,8 @@ func (r *Room) DeliverRelayedDataPacket(kind livekit.DataPacket_Kind, dp *liveki
 	return BroadcastDataPacketForRoom(r, nil, kind, dp, r.Logger)
 }
 
-// IsRelayableDataPacket reports whether a DataPacket crosses RelayLinks. Chat, user, DataStream, and RPC are relayed.
-// SipDtmf and Transcription are left for a later step.
+// IsRelayableDataPacket reports whether a DataPacket type can cross RelayLinks. Metrics never do.
+// Transcription still needs an agent source on the send path (see shouldRelayDataPacket).
 func IsRelayableDataPacket(dp *livekit.DataPacket) bool {
 	switch dp.GetValue().(type) {
 	case *livekit.DataPacket_ChatMessage,
@@ -1439,10 +1439,26 @@ func IsRelayableDataPacket(dp *livekit.DataPacket) bool {
 		*livekit.DataPacket_StreamTrailer,
 		*livekit.DataPacket_RpcRequest,
 		*livekit.DataPacket_RpcAck,
-		*livekit.DataPacket_RpcResponse:
+		*livekit.DataPacket_RpcResponse,
+		*livekit.DataPacket_SipDtmf,
+		*livekit.DataPacket_Transcription:
 		return true
 	default:
 		return false
+	}
+}
+
+// shouldRelayDataPacket mirrors participant.onDataMessage's shouldForwardData for the cross-node exit:
+// SipDtmf is always relayed; Transcription is relayed only when the local source is an agent.
+func shouldRelayDataPacket(source types.LocalParticipant, dp *livekit.DataPacket) bool {
+	if !IsRelayableDataPacket(dp) {
+		return false
+	}
+	switch dp.GetValue().(type) {
+	case *livekit.DataPacket_Transcription:
+		return source != nil && source.IsAgent()
+	default:
+		return true
 	}
 }
 
@@ -1460,7 +1476,7 @@ func isDirectedDataPacket(dp *livekit.DataPacket) bool {
 // Stream Header/Chunk/Trailer keep order because Manager.Send writes the control connection. A packet addressed only
 // to local participants stays on this node. RPC without a destination is not relayed.
 func (r *Room) relayDataPacketToRemoteRooms(source types.LocalParticipant, kind livekit.DataPacket_Kind, dp *livekit.DataPacket) {
-	if !IsRelayableDataPacket(dp) || !r.hasRemoteDestination(dp) {
+	if !shouldRelayDataPacket(source, dp) || !r.hasRemoteDestination(dp) {
 		return
 	}
 	remoteRooms := r.GetRemoteRooms()
@@ -1578,6 +1594,10 @@ func relayDataPacketValueType(dp *livekit.DataPacket) byte {
 		return relaylink.DataPacketValueRpcAck
 	case *livekit.DataPacket_RpcResponse:
 		return relaylink.DataPacketValueRpcResponse
+	case *livekit.DataPacket_SipDtmf:
+		return relaylink.DataPacketValueSipDtmf
+	case *livekit.DataPacket_Transcription:
+		return relaylink.DataPacketValueTranscription
 	default:
 		return relaylink.DataPacketValueUnknown
 	}

@@ -342,3 +342,72 @@ func TestRelayLinkDataPacket_RpcRequiresRemoteDestination(t *testing.T) {
 		return b.seen.count(fbs.EnvelopeBodyDataPacketRelay) > 0
 	}, 300*time.Millisecond, 20*time.Millisecond)
 }
+
+func sipDtmfPacket(identity livekit.ParticipantIdentity, digit string) *livekit.DataPacket {
+	return &livekit.DataPacket{
+		Kind:                livekit.DataPacket_RELIABLE,
+		ParticipantIdentity: string(identity),
+		Value: &livekit.DataPacket_SipDtmf{SipDtmf: &livekit.SipDTMF{
+			Code:  uint32(digit[0]),
+			Digit: digit,
+		}},
+	}
+}
+
+func transcriptionPacket(agentIdentity, transcribedIdentity, text string) *livekit.DataPacket {
+	return &livekit.DataPacket{
+		Kind:                livekit.DataPacket_RELIABLE,
+		ParticipantIdentity: agentIdentity,
+		Value: &livekit.DataPacket_Transcription{Transcription: &livekit.Transcription{
+			TranscribedParticipantIdentity: transcribedIdentity,
+			TrackId:                        "TR_mic",
+			Segments: []*livekit.TranscriptionSegment{{
+				Id:    "seg-1",
+				Text:  text,
+				Final: true,
+			}},
+		}},
+	}
+}
+
+// SipDtmf of a local participant reaches the peer, matching the local onDataMessage forward rule.
+func TestRelayLinkDataPacket_SipDtmfReachesPeer(t *testing.T) {
+	a := newRelayTestNode(t, "alice")
+	b := newRelayTestNode(t, "bob")
+	connectRelayTestNodes(t, a, b)
+
+	sendFromLocal(t, a.local, sipDtmfPacket("alice", "5"))
+	require.Eventually(t, func() bool {
+		return len(deliveredTo(t, b.local)) == 1
+	}, 10*time.Second, 20*time.Millisecond)
+
+	got := deliveredTo(t, b.local)[0].GetSipDtmf()
+	require.NotNil(t, got)
+	require.Equal(t, "5", got.GetDigit())
+	require.Equal(t, 1, b.seen.count(fbs.EnvelopeBodyDataPacketRelay))
+}
+
+// Transcription from an agent reaches the peer. The same packet from a non-agent is not relayed,
+// matching participant.onDataMessage's shouldForwardData rule.
+func TestRelayLinkDataPacket_TranscriptionOnlyFromAgent(t *testing.T) {
+	a := newRelayTestNode(t, "alice")
+	b := newRelayTestNode(t, "bob")
+	connectRelayTestNodes(t, a, b)
+
+	sendFromLocal(t, a.local, transcriptionPacket("alice", "bob", "ignored"))
+	require.Never(t, func() bool {
+		return b.seen.count(fbs.EnvelopeBodyDataPacketRelay) > 0
+	}, 300*time.Millisecond, 20*time.Millisecond)
+
+	a.local.IsAgentReturns(true)
+	sendFromLocal(t, a.local, transcriptionPacket("alice", "bob", "hello there"))
+	require.Eventually(t, func() bool {
+		return len(deliveredTo(t, b.local)) == 1
+	}, 10*time.Second, 20*time.Millisecond)
+
+	got := deliveredTo(t, b.local)[0].GetTranscription()
+	require.NotNil(t, got)
+	require.Equal(t, "bob", got.GetTranscribedParticipantIdentity())
+	require.Equal(t, "hello there", got.GetSegments()[0].GetText())
+	require.True(t, got.GetSegments()[0].GetFinal())
+}

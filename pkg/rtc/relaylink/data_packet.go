@@ -31,6 +31,8 @@ const (
 	DataPacketValueRpcRequest    byte = 6
 	DataPacketValueRpcAck        byte = 7
 	DataPacketValueRpcResponse   byte = 8
+	DataPacketValueSipDtmf       byte = 9
+	DataPacketValueTranscription byte = 10
 )
 
 // DataPacketRelayDTO is the internal form of a DataPacketRelay FlatBuffer body. DataPacketProto is the
