@@ -17,6 +17,7 @@ package sfu
 import (
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
@@ -53,6 +54,39 @@ func (c *countingSender) count() int {
 	return c.packets
 }
 
+// countingPLIReceiver records SendPLI calls per spatial layer.
+type countingPLIReceiver struct {
+	relayTestReceiver
+	mu  sync.Mutex
+	pli []int32
+}
+
+func (r *countingPLIReceiver) SendPLI(layer int32, _ bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.pli = append(r.pli, layer)
+}
+
+func (r *countingPLIReceiver) snapshot() []int32 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]int32, len(r.pli))
+	copy(out, r.pli)
+	return out
+}
+
+func (r *countingPLIReceiver) countLayer(layer int32) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, l := range r.pli {
+		if l == layer {
+			n++
+		}
+	}
+	return n
+}
+
 // relayTestReceiver only provides the identity a RelayDownTrack reads from its receiver.
 type relayTestReceiver struct {
 	TrackReceiver
@@ -61,7 +95,16 @@ type relayTestReceiver struct {
 
 func (r *relayTestReceiver) TrackID() livekit.TrackID { return r.id }
 
+func (r *relayTestReceiver) SendPLI(_ int32, _ bool) {}
+
+func (r *relayTestReceiver) TrackInfo() *livekit.TrackInfo { return &livekit.TrackInfo{} }
+
 func newSimulcastRelayDownTrackForTest(t *testing.T, senders []LocalTrackSender) *RelayDownTrack {
+	t.Helper()
+	return newSimulcastRelayDownTrackWithReceiver(t, senders, &relayTestReceiver{id: "TR_sim"})
+}
+
+func newSimulcastRelayDownTrackWithReceiver(t *testing.T, senders []LocalTrackSender, receiver TrackReceiver) *RelayDownTrack {
 	t.Helper()
 	dt, err := NewRelayDownTrack(RelayDownTrackParams{
 		Codecs: []webrtc.RTPCodecParameters{{
@@ -69,7 +112,7 @@ func newSimulcastRelayDownTrackForTest(t *testing.T, senders []LocalTrackSender)
 			PayloadType:        96,
 		}},
 		Source:            livekit.TrackSource_CAMERA,
-		Receiver:          &relayTestReceiver{id: "TR_sim"},
+		Receiver:          receiver,
 		RelayDestNodeID:   "ND_remote",
 		StreamID:          "ST_cam",
 		PlayoutDelayLimit: &livekit.PlayoutDelay{Enabled: false},
@@ -120,4 +163,42 @@ func sentPerSender(senders []LocalTrackSender) []int {
 		out = append(out, s.(*countingSender).count())
 	}
 	return out
+}
+
+// PLI is at most once per layer within keyFrameIntervalMin, and stops after a keyframe of that layer is forwarded.
+func TestRelayDownTrack_KeyFramePLIThrottledPerLayer(t *testing.T) {
+	recv := &countingPLIReceiver{relayTestReceiver: relayTestReceiver{id: "TR_pli"}}
+	senders := []LocalTrackSender{&countingSender{}, &countingSender{}, &countingSender{}}
+	dt := newSimulcastRelayDownTrackWithReceiver(t, senders, recv)
+
+	dt.postKeyFrameRequestEvent()
+	require.Eventually(t, func() bool {
+		return len(recv.snapshot()) >= 3
+	}, time.Second, 10*time.Millisecond)
+
+	first := recv.snapshot()
+	require.ElementsMatch(t, []int32{0, 1, 2}, first)
+
+	// within the min interval, another wake must not send again for the same layers
+	dt.postKeyFrameRequestEvent()
+	time.Sleep(50 * time.Millisecond)
+	require.Equal(t, first, recv.snapshot())
+
+	// after a keyframe of layer 0 is forwarded, that layer is no longer requested
+	require.NoError(t, dt.WriteRTP(&buffer.ExtPacket{
+		KeyFrame: true,
+		Packet:   &rtp.Packet{Header: rtp.Header{PayloadType: 96, SequenceNumber: 1, SSRC: 1}, Payload: []byte{1}},
+	}, 0))
+
+	time.Sleep(time.Duration(keyFrameIntervalMin) * time.Millisecond)
+	before := len(recv.snapshot())
+	dt.postKeyFrameRequestEvent()
+	require.Eventually(t, func() bool {
+		return len(recv.snapshot()) > before
+	}, time.Second, 10*time.Millisecond)
+
+	afterKF := recv.snapshot()[before:]
+	require.NotContains(t, afterKF, int32(0))
+	require.Subset(t, afterKF, []int32{1, 2})
+	require.Equal(t, 1, recv.countLayer(0), "layer 0 should have been requested only once before its keyframe")
 }

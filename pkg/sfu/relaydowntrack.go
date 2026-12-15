@@ -155,6 +155,11 @@ type RelayDownTrack struct {
 	// maxSpatialLayer is the highest spatial layer sent to the peer, -1 sends nothing
 	maxSpatialLayer atomic.Int32
 
+	// layerKeyFrameSeen is set once a keyframe of that spatial layer has been forwarded; PLI stops for that layer until it is cleared.
+	layerKeyFrameSeen [buffer.DefaultMaxLayerSpatial + 1]atomic.Bool
+	// lastLayerPLINano is the last time a PLI was sent for that layer (unix nano); enforces one request per keyFrameIntervalMin.
+	lastLayerPLINano [buffer.DefaultMaxLayerSpatial + 1]atomic.Int64
+
 	cbMu sync.RWMutex
 	//onStatsUpdate               func(dt *DownTrack, stat *livekit.AnalyticsStat)
 	//onMaxSubscribedLayerChanged func(dt *DownTrack, layer int32)
@@ -249,6 +254,8 @@ func NewRelayDownTrack(params RelayDownTrackParams) (*RelayDownTrack, error) {
 		}
 		//go d.maxLayerNotifierWorker()
 		go d.keyFrameRequester()
+		// request a keyframe as soon as any sender is already bound at construction
+		d.postKeyFrameRequestEvent()
 	}
 
 	//d.params.Receiver.AddOnReady(d.handleReceiverReady)
@@ -405,12 +412,12 @@ func (d *RelayDownTrack) postKeyFrameRequestEvent() {
 func (d *RelayDownTrack) keyFrameRequester() {
 	getInterval := func() time.Duration {
 		interval := 2 * d.rtpStats.GetRtt()
-		//if interval < keyFrameIntervalMin {
-		//	interval = keyFrameIntervalMin
-		//}
-		//if interval > keyFrameIntervalMax {
-		interval = keyFrameIntervalMax
-		//}
+		if interval < keyFrameIntervalMin {
+			interval = keyFrameIntervalMin
+		}
+		if interval > keyFrameIntervalMax {
+			interval = keyFrameIntervalMax
+		}
 		return time.Duration(interval) * time.Millisecond
 	}
 
@@ -433,24 +440,59 @@ func (d *RelayDownTrack) keyFrameRequester() {
 		case <-timer.C:
 		}
 
-		if d.isWritable() {
-			trackInfo := d.Receiver().TrackInfo()
-			d.params.Logger.Debugw("sending PLI for layer lock")
-			for layer, _ := range trackInfo.Layers {
-				d.Receiver().SendPLI(int32(layer), false)
-				d.rtpStats.UpdateLayerLockPliAndTime(1)
-			}
-		}
-
-		//locked, layer := d.forwarder.CheckSync()
-		//if !locked && layer != buffer.InvalidLayerSpatial && d.isWritable() {
-		//	d.params.Logger.Infow("sending PLI for layer lock", "layer", layer)
-		//	d.Receiver().SendPLI(layer, false)
-		//	d.rtpStats.UpdateLayerLockPliAndTime(1)
-		//} else {
-		//	d.params.Logger.Infow("sending PLI for layer lock failed", "layer", layer)
-		//}
+		d.requestKeyFramesForUnlockedLayers()
 	}
+}
+
+// requestKeyFramesForUnlockedLayers sends at most one PLI per spatial layer per keyFrameIntervalMin,
+// only for layers that are enabled, have a bound sender, and have not yet forwarded a keyframe.
+func (d *RelayDownTrack) requestKeyFramesForUnlockedLayers() {
+	if d.kind != webrtc.RTPCodecTypeVideo || !d.isWritable() {
+		return
+	}
+
+	maxLayer := d.maxSpatialLayer.Load()
+	now := time.Now().UnixNano()
+	minGap := int64(keyFrameIntervalMin) * int64(time.Millisecond)
+	receiver := d.Receiver()
+	if receiver == nil {
+		return
+	}
+
+	for layer := int32(0); layer <= maxLayer && layer <= buffer.DefaultMaxLayerSpatial; layer++ {
+		if d.layerKeyFrameSeen[layer].Load() {
+			continue
+		}
+		sender := d.senderForLayer(layer)
+		if sender == nil || !sender.IsBound() {
+			continue
+		}
+		last := d.lastLayerPLINano[layer].Load()
+		if last != 0 && now-last < minGap {
+			continue
+		}
+		if !d.lastLayerPLINano[layer].CompareAndSwap(last, now) {
+			continue
+		}
+		d.params.Logger.Debugw("sending PLI for layer lock", "layer", layer)
+		receiver.SendPLI(layer, false)
+		d.rtpStats.UpdateLayerLockPliAndTime(1)
+	}
+}
+
+func (d *RelayDownTrack) clearLayerKeyFrameSeen(layer int32) {
+	if layer < 0 || layer > buffer.DefaultMaxLayerSpatial {
+		return
+	}
+	d.layerKeyFrameSeen[layer].Store(false)
+	d.lastLayerPLINano[layer].Store(0)
+}
+
+func (d *RelayDownTrack) markLayerKeyFrameSeen(layer int32) {
+	if layer < 0 || layer > buffer.DefaultMaxLayerSpatial {
+		return
+	}
+	d.layerKeyFrameSeen[layer].Store(true)
 }
 
 // SetLocalTrackSender attaches or replaces the sender for spatial layer (0 = lowest, or 0 for non-simulcast).
@@ -467,6 +509,10 @@ func (d *RelayDownTrack) SetLocalTrackSender(layer int32, sender LocalTrackSende
 	}
 	d.localTrackSenders[layer] = sender
 	d.sendersMu.Unlock()
+
+	// a newly attached layer has no keyframe on the peer yet
+	d.clearLayerKeyFrameSeen(layer)
+	d.postKeyFrameRequestEvent()
 }
 
 func (d *RelayDownTrack) senderForLayer(layer int32) LocalTrackSender {
@@ -499,8 +545,15 @@ func (d *RelayDownTrack) isWritable() bool {
 
 // SetMaxSpatialLayer limits the layers sent to the peer to those at or below spatialLayer.
 // A negative value sends nothing. Packets of higher layers are dropped on the link, not sent.
+// Layers that become newly enabled clear their keyframe-seen flag so a PLI is requested again.
 func (d *RelayDownTrack) SetMaxSpatialLayer(spatialLayer int32) {
-	d.maxSpatialLayer.Store(spatialLayer)
+	prev := d.maxSpatialLayer.Swap(spatialLayer)
+	if spatialLayer > prev {
+		for layer := prev + 1; layer <= spatialLayer && layer <= buffer.DefaultMaxLayerSpatial; layer++ {
+			d.clearLayerKeyFrameSeen(layer)
+		}
+		d.postKeyFrameRequestEvent()
+	}
 }
 
 // MaxSpatialLayer returns the highest spatial layer sent to the peer.
@@ -519,10 +572,17 @@ func (d *RelayDownTrack) WriteRTP(extPkt *buffer.ExtPacket, layer int32) error {
 		return nil
 	}
 
-	if err := sender.WriteRTP(extPkt.Packet, nil); err != nil && d.params.IsSimulcast {
-		d.params.Logger.Errorw("Simulcast WriteRTP failed", err, "layer", layer,
-			"PayloadType", extPkt.Packet.PayloadType, "SSRC", extPkt.Packet.SSRC,
-			"PayloadLength", len(extPkt.Packet.Payload))
+	if err := sender.WriteRTP(extPkt.Packet, nil); err != nil {
+		if d.params.IsSimulcast {
+			d.params.Logger.Errorw("Simulcast WriteRTP failed", err, "layer", layer,
+				"PayloadType", extPkt.Packet.PayloadType, "SSRC", extPkt.Packet.SSRC,
+				"PayloadLength", len(extPkt.Packet.Payload))
+		}
+		return err
+	}
+	// once a keyframe of this layer is on the link, stop asking the publisher for another until the layer is re-enabled
+	if extPkt != nil && extPkt.KeyFrame {
+		d.markLayerKeyFrameSeen(layer)
 	}
 
 	//tp, err := d.forwarder.GetTranslationParams(extPkt, layer)
