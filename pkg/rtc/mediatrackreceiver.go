@@ -1064,11 +1064,11 @@ func (t *MediaTrackReceiver) AddRelay(rp *relay.RelayParticipant) (types.Relayed
 	})
 }
 
-// AddLinkRelay relays the track to destNodeID over a RelayLink. RTP is written to sender (a MediaRtp
-// writer) instead of a PeerConnection, so no RelayParticipant is needed.
-func (t *MediaTrackReceiver) AddLinkRelay(destNodeID livekit.NodeID, sender sfu.LocalTrackSender, rLogger logger.Logger) (types.RelayedTrack, error) {
+// AddLinkRelay relays the track to destNodeID over a RelayLink. RTP is written to senders (MediaRtp
+// writers, indexed by spatial layer for simulcast) instead of a PeerConnection, so no RelayParticipant is needed.
+func (t *MediaTrackReceiver) AddLinkRelay(destNodeID livekit.NodeID, senders []sfu.LocalTrackSender, rLogger logger.Logger) (types.RelayedTrack, error) {
 	return t.addRelay(destNodeID, rLogger, func(wr *WrappedReceiver) (types.RelayedTrack, error) {
-		return t.MediaTrackRelays.AddLinkRelay(destNodeID, sender, rLogger, wr)
+		return t.MediaTrackRelays.AddLinkRelay(destNodeID, senders, rLogger, wr)
 	})
 }
 

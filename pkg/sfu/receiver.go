@@ -703,6 +703,21 @@ func (w *WebRTCReceiver) getBuffer(layer int32) *buffer.Buffer {
 	return w.getBufferLocked(layer)
 }
 
+// LayerSSRCs returns the media SSRC of every active spatial layer, indexed by spatial layer (0 = lowest).
+// Layers with no up-track yet are omitted.
+func (w *WebRTCReceiver) LayerSSRCs() map[int32]uint32 {
+	w.bufferMu.RLock()
+	defer w.bufferMu.RUnlock()
+
+	ssrcs := make(map[int32]uint32, len(w.buffers))
+	for layer, buff := range w.buffers {
+		if buff != nil {
+			ssrcs[int32(layer)] = buff.GetMediaSSRC()
+		}
+	}
+	return ssrcs
+}
+
 func (w *WebRTCReceiver) getBufferLocked(layer int32) *buffer.Buffer {
 	// for svc codecs, use layer = 0 always.
 	// spatial layers are in-built and handled by single buffer

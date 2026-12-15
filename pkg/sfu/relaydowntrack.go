@@ -149,6 +149,9 @@ type RelayDownTrack struct {
 	keyFrameRequesterCh       chan struct{}
 	keyFrameRequesterChClosed bool
 
+	sendersMu         sync.RWMutex
+	localTrackSenders []LocalTrackSender
+
 	cbMu sync.RWMutex
 	//onStatsUpdate               func(dt *DownTrack, stat *livekit.AnalyticsStat)
 	//onMaxSubscribedLayerChanged func(dt *DownTrack, layer int32)
@@ -183,6 +186,7 @@ func NewRelayDownTrack(params RelayDownTrackParams) (*RelayDownTrack, error) {
 		//pacer:               params.Pacer,
 		//maxLayerNotifierCh:  make(chan string, 1),
 		keyFrameRequesterCh: make(chan struct{}, 1),
+		localTrackSenders:   append([]LocalTrackSender(nil), params.LocalTrackSenders...),
 		createdAt:           time.Now().UnixNano(),
 		receiver:            params.Receiver,
 	}
@@ -445,40 +449,61 @@ func (d *RelayDownTrack) keyFrameRequester() {
 	}
 }
 
+// SetLocalTrackSender attaches or replaces the sender for spatial layer (0 = lowest, or 0 for non-simulcast).
+// Safe to call concurrently with WriteRTP as simulcast layers arrive over time.
+func (d *RelayDownTrack) SetLocalTrackSender(layer int32, sender LocalTrackSender) {
+	if layer < 0 {
+		return
+	}
+	d.sendersMu.Lock()
+	if int(layer) >= len(d.localTrackSenders) {
+		grown := make([]LocalTrackSender, int(layer)+1)
+		copy(grown, d.localTrackSenders)
+		d.localTrackSenders = grown
+	}
+	d.localTrackSenders[layer] = sender
+	d.sendersMu.Unlock()
+}
+
+func (d *RelayDownTrack) senderForLayer(layer int32) LocalTrackSender {
+	d.sendersMu.RLock()
+	defer d.sendersMu.RUnlock()
+
+	if d.params.IsSimulcast {
+		if layer >= 0 && int(layer) < len(d.localTrackSenders) {
+			return d.localTrackSenders[layer]
+		}
+		return nil
+	}
+	if len(d.localTrackSenders) > 0 {
+		return d.localTrackSenders[0]
+	}
+	return nil
+}
+
 func (d *RelayDownTrack) isWritable() bool {
-	if len(d.params.LocalTrackSenders) > 0 {
-		return d.params.LocalTrackSenders[0].IsBound()
+	d.sendersMu.RLock()
+	defer d.sendersMu.RUnlock()
+
+	for _, s := range d.localTrackSenders {
+		if s != nil && s.IsBound() {
+			return true
+		}
 	}
 	return false
 }
 
 // WriteRTP writes an RTP Packet to the DownTrack
 func (d *RelayDownTrack) WriteRTP(extPkt *buffer.ExtPacket, layer int32) error {
-	if !d.isWritable() {
-		//d.params.Logger.Infow("Not writable!")
+	sender := d.senderForLayer(layer)
+	if sender == nil || !sender.IsBound() {
 		return nil
 	}
 
-	senders := d.params.LocalTrackSenders
-	if d.params.IsSimulcast {
-		if layer < int32(len(senders)) {
-			//d.params.Logger.Infow("Simulcast WriteRTP", "layer", layer,
-			//	"PayloadType", extPkt.Packet.PayloadType, "SSRC", extPkt.Packet.SSRC,
-			//	"PayloadLength", len(extPkt.Packet.Payload))
-			sender := senders[layer]
-			err := sender.WriteRTP(extPkt.Packet, nil)
-			if err != nil {
-				d.params.Logger.Errorw("Simulcast WriteRTP failed", err, "layer", layer,
-					"PayloadType", extPkt.Packet.PayloadType, "SSRC", extPkt.Packet.SSRC,
-					"PayloadLength", len(extPkt.Packet.Payload))
-			}
-		}
-	} else {
-		//d.params.Logger.Infow("Non-Simulcast WriteRTP", "layer", layer,
-		//	"PayloadType", extPkt.Packet.PayloadType, "SSRC", extPkt.Packet.SSRC,
-		//	"PayloadLength", len(extPkt.Packet.Payload))
-		sender := senders[0]
-		sender.WriteRTP(extPkt.Packet, nil)
+	if err := sender.WriteRTP(extPkt.Packet, nil); err != nil && d.params.IsSimulcast {
+		d.params.Logger.Errorw("Simulcast WriteRTP failed", err, "layer", layer,
+			"PayloadType", extPkt.Packet.PayloadType, "SSRC", extPkt.Packet.SSRC,
+			"PayloadLength", len(extPkt.Packet.Payload))
 	}
 
 	//tp, err := d.forwarder.GetTranslationParams(extPkt, layer)

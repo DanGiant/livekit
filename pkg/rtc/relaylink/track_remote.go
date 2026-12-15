@@ -91,6 +91,7 @@ type RelayTrackRemoteParams struct {
 	// TrackID is the track SID of the source node; it is kept as is on this node.
 	TrackID  string
 	StreamID string
+	RID      string
 	Kind     webrtc.RTPCodecType
 	Channel  TrackChannelDTO
 }
@@ -100,6 +101,7 @@ type RelayTrackRemoteParams struct {
 type RelayTrackRemote struct {
 	trackID          string
 	streamID         string
+	rid              string
 	kind             webrtc.RTPCodecType
 	channel          TrackChannelDTO
 	codec            webrtc.RTPCodecParameters
@@ -114,6 +116,7 @@ func NewRelayTrackRemote(params RelayTrackRemoteParams) *RelayTrackRemote {
 	return &RelayTrackRemote{
 		trackID:  params.TrackID,
 		streamID: params.StreamID,
+		rid:      params.RID,
 		kind:     params.Kind,
 		channel:  ch,
 		codec: webrtc.RTPCodecParameters{
@@ -132,8 +135,8 @@ func NewRelayTrackRemote(params RelayTrackRemoteParams) *RelayTrackRemote {
 // ID returns the track SID.
 func (t *RelayTrackRemote) ID() string { return t.trackID }
 
-// RID returns "" until simulcast layers are relayed as separate channels.
-func (t *RelayTrackRemote) RID() string { return "" }
+// RID returns the simulcast restriction ID of this channel, or "" for non-simulcast tracks.
+func (t *RelayTrackRemote) RID() string { return t.rid }
 
 // Msid returns "<stream> <track>", the same form pion uses for a remote track.
 func (t *RelayTrackRemote) Msid() string { return t.streamID + " " + t.trackID }

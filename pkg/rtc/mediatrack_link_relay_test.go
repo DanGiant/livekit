@@ -34,6 +34,7 @@ import (
 	"github.com/livekit/livekit-server/pkg/config"
 	"github.com/livekit/livekit-server/pkg/rtc/relaylink"
 	"github.com/livekit/livekit-server/pkg/rtc/relaylink/fbs"
+	"github.com/livekit/livekit-server/pkg/sfu"
 	"github.com/livekit/livekit-server/pkg/sfu/buffer"
 	"github.com/livekit/livekit-server/pkg/sfu/mime"
 )
@@ -214,14 +215,14 @@ func TestMediaTrackAddLinkRelayForwardsRTP(t *testing.T) {
 	require.NoError(t, err)
 	sender.SetBound(true)
 
-	relayed, err := mt.AddLinkRelay("ND_remote", sender, logger.GetLogger())
+	relayed, err := mt.AddLinkRelay("ND_remote", []sfu.LocalTrackSender{sender}, logger.GetLogger())
 	require.NoError(t, err)
 	require.NotNil(t, relayed)
 	require.Equal(t, livekit.NodeID("ND_remote"), relayed.DestNodeID())
 	require.Same(t, mt, relayed.MediaTrack())
 
 	// a second relay to the same node is rejected
-	_, err = mt.AddLinkRelay("ND_remote", sender, logger.GetLogger())
+	_, err = mt.AddLinkRelay("ND_remote", []sfu.LocalTrackSender{sender}, logger.GetLogger())
 	require.ErrorIs(t, err, errAlreadyRelayed)
 
 	buff := factory.GetBuffer(4321)
@@ -360,7 +361,7 @@ func TestRelayAudioOverRealLinkReachesRemoteTrack(t *testing.T) {
 		require.FailNow(t, "node B did not publish the relayed track")
 	}
 
-	_, err = mtA.AddLinkRelay(nodeB, sender, logger.GetLogger())
+	_, err = mtA.AddLinkRelay(nodeB, []sfu.LocalTrackSender{sender}, logger.GetLogger())
 	require.NoError(t, err)
 	sender.SetBound(true)
 
@@ -381,5 +382,114 @@ func TestRelayAudioOverRealLinkReachesRemoteTrack(t *testing.T) {
 		}
 		buff := fb.GetBuffer(sourceSSRC)
 		return buff != nil && buff.GetStats() != nil && buff.GetStats().Packets > 0
+	}, 5*time.Second, 10*time.Millisecond)
+}
+
+// Simulcast video: RelayChannels emits one TrackChannel per active spatial layer, and AddLinkRelay
+// forwards each layer's RTP on its own FbTrackSender / ChannelID.
+func TestMediaTrackSimulcastRelayChannelsAndForwarding(t *testing.T) {
+	ti := &livekit.TrackInfo{
+		Sid:       "TR_sim_video",
+		Name:      "cam",
+		Type:      livekit.TrackType_VIDEO,
+		Source:    livekit.TrackSource_CAMERA,
+		Simulcast: true,
+		MimeType:  webrtc.MimeTypeVP8,
+		Layers: []*livekit.VideoLayer{
+			{Quality: livekit.VideoQuality_LOW},
+			{Quality: livekit.VideoQuality_MEDIUM},
+			{Quality: livekit.VideoQuality_HIGH},
+		},
+	}
+	mt, factory := newRelayMediaTrack(t, ti)
+
+	layers := []struct {
+		rid     string
+		quality livekit.VideoQuality
+		ssrc    uint32
+		chID    uint32
+	}{
+		{rid: buffer.QuarterResolution, quality: livekit.VideoQuality_LOW, ssrc: 2001, chID: 10},
+		{rid: buffer.HalfResolution, quality: livekit.VideoQuality_MEDIUM, ssrc: 2002, chID: 11},
+		{rid: buffer.FullResolution, quality: livekit.VideoQuality_HIGH, ssrc: 2003, chID: 12},
+	}
+	for _, l := range layers {
+		remote := relaylink.NewRelayTrackRemote(relaylink.RelayTrackRemoteParams{
+			TrackID:  ti.Sid,
+			StreamID: "ST_cam",
+			RID:      l.rid,
+			Kind:     webrtc.RTPCodecTypeVideo,
+			Channel: relaylink.TrackChannelDTO{
+				ChannelID:   l.chID,
+				MediaConn:   1,
+				SSRC:        l.ssrc,
+				Quality:     l.quality,
+				MimeType:    webrtc.MimeTypeVP8,
+				PayloadType: 96,
+				ClockRate:   90000,
+			},
+		})
+		_, err := mt.AddRelayReceiver(remote)
+		require.NoError(t, err)
+	}
+
+	var nextID uint32 = 100
+	channels := mt.RelayChannels(func() uint32 {
+		nextID++
+		return nextID
+	})
+	require.Len(t, channels, 3)
+	for i, l := range layers {
+		require.Equal(t, uint32(101+i), channels[i].ChannelID)
+		require.Equal(t, uint32(1), channels[i].MediaConn)
+		require.Equal(t, l.ssrc, channels[i].SSRC)
+		require.Equal(t, l.quality, channels[i].Quality)
+	}
+
+	writer := &fakeMediaWriter{ready: true}
+	senders := make([]sfu.LocalTrackSender, 3)
+	for i, ch := range channels {
+		s, err := relaylink.NewFbTrackSender(relaylink.FbTrackSenderParams{
+			Writer:    writer,
+			ChannelID: ch.ChannelID,
+			MediaConn: int(ch.MediaConn),
+			Layer:     byte(ch.Quality),
+			RoomID:    1,
+		})
+		require.NoError(t, err)
+		s.SetBound(true)
+		senders[i] = s
+	}
+
+	_, err := mt.AddLinkRelay("ND_remote", senders, logger.GetLogger())
+	require.NoError(t, err)
+
+	for _, l := range layers {
+		buff := factory.GetBuffer(l.ssrc)
+		require.NotNil(t, buff)
+		pkt := &rtp.Packet{
+			Header: rtp.Header{
+				Version:        2,
+				PayloadType:    96,
+				SequenceNumber: 1,
+				Timestamp:      3000,
+				SSRC:           l.ssrc,
+			},
+			Payload: []byte{0x10, 0x00, 0x00},
+		}
+		raw, err := pkt.Marshal()
+		require.NoError(t, err)
+		_, err = buff.Write(raw)
+		require.NoError(t, err)
+	}
+
+	require.Eventually(t, func() bool {
+		seen := make(map[uint32]bool)
+		n := writer.count()
+		for i := 0; i < n; i++ {
+			chID, _ := writer.rtpAt(t, i)
+			seen[chID] = true
+		}
+		return seen[101] && seen[102] && seen[103]
 	}, 5*time.Second, 10*time.Millisecond)
 }

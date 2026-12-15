@@ -14,11 +14,11 @@ import (
 )
 
 type FakeMediaTrack struct {
-	AddLinkRelayStub        func(livekit.NodeID, sfu.LocalTrackSender, logger.Logger) (types.RelayedTrack, error)
+	AddLinkRelayStub        func(livekit.NodeID, []sfu.LocalTrackSender, logger.Logger) (types.RelayedTrack, error)
 	addLinkRelayMutex       sync.RWMutex
 	addLinkRelayArgsForCall []struct {
 		arg1 livekit.NodeID
-		arg2 sfu.LocalTrackSender
+		arg2 []sfu.LocalTrackSender
 		arg3 logger.Logger
 	}
 	addLinkRelayReturns struct {
@@ -352,17 +352,22 @@ type FakeMediaTrack struct {
 	invocationsMutex sync.RWMutex
 }
 
-func (fake *FakeMediaTrack) AddLinkRelay(arg1 livekit.NodeID, arg2 sfu.LocalTrackSender, arg3 logger.Logger) (types.RelayedTrack, error) {
+func (fake *FakeMediaTrack) AddLinkRelay(arg1 livekit.NodeID, arg2 []sfu.LocalTrackSender, arg3 logger.Logger) (types.RelayedTrack, error) {
+	var arg2Copy []sfu.LocalTrackSender
+	if arg2 != nil {
+		arg2Copy = make([]sfu.LocalTrackSender, len(arg2))
+		copy(arg2Copy, arg2)
+	}
 	fake.addLinkRelayMutex.Lock()
 	ret, specificReturn := fake.addLinkRelayReturnsOnCall[len(fake.addLinkRelayArgsForCall)]
 	fake.addLinkRelayArgsForCall = append(fake.addLinkRelayArgsForCall, struct {
 		arg1 livekit.NodeID
-		arg2 sfu.LocalTrackSender
+		arg2 []sfu.LocalTrackSender
 		arg3 logger.Logger
-	}{arg1, arg2, arg3})
+	}{arg1, arg2Copy, arg3})
 	stub := fake.AddLinkRelayStub
 	fakeReturns := fake.addLinkRelayReturns
-	fake.recordInvocation("AddLinkRelay", []interface{}{arg1, arg2, arg3})
+	fake.recordInvocation("AddLinkRelay", []interface{}{arg1, arg2Copy, arg3})
 	fake.addLinkRelayMutex.Unlock()
 	if stub != nil {
 		return stub(arg1, arg2, arg3)
@@ -379,13 +384,13 @@ func (fake *FakeMediaTrack) AddLinkRelayCallCount() int {
 	return len(fake.addLinkRelayArgsForCall)
 }
 
-func (fake *FakeMediaTrack) AddLinkRelayCalls(stub func(livekit.NodeID, sfu.LocalTrackSender, logger.Logger) (types.RelayedTrack, error)) {
+func (fake *FakeMediaTrack) AddLinkRelayCalls(stub func(livekit.NodeID, []sfu.LocalTrackSender, logger.Logger) (types.RelayedTrack, error)) {
 	fake.addLinkRelayMutex.Lock()
 	defer fake.addLinkRelayMutex.Unlock()
 	fake.AddLinkRelayStub = stub
 }
 
-func (fake *FakeMediaTrack) AddLinkRelayArgsForCall(i int) (livekit.NodeID, sfu.LocalTrackSender, logger.Logger) {
+func (fake *FakeMediaTrack) AddLinkRelayArgsForCall(i int) (livekit.NodeID, []sfu.LocalTrackSender, logger.Logger) {
 	fake.addLinkRelayMutex.RLock()
 	defer fake.addLinkRelayMutex.RUnlock()
 	argsForCall := fake.addLinkRelayArgsForCall[i]

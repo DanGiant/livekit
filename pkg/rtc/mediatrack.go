@@ -56,6 +56,8 @@ type MediaTrack struct {
 	everSubscribed atomic.Bool
 	// relayBuffers holds the Buffer of each TrackChannel that feeds this track over a RelayLink, by channel ID
 	relayBuffers map[uint32]*buffer.Buffer
+	// relaySSRCChannels maps each relayed channel's SSRC to its link-level channel ID for PLI/FIR routing
+	relaySSRCChannels map[uint32]uint32
 
 	*MediaTrackReceiver
 	*MediaLossProxy
@@ -484,6 +486,7 @@ func (t *MediaTrack) AddRelayReceiver(track *relaylink.RelayTrackRemote) (bool, 
 				}
 			}
 		})
+		newWR.OnMaxLayerChange(t.onMaxLayerChange)
 
 		t.buffer = buff
 		t.MediaTrackReceiver.SetupReceiver(newWR, 0, "")
@@ -507,6 +510,9 @@ func (t *MediaTrack) AddRelayReceiver(track *relaylink.RelayTrackRemote) (bool, 
 		return newCodec, err
 	}
 
+	if track.RID() != "" {
+		t.SetSimulcast(true)
+	}
 	t.MediaTrackReceiver.SetLayerSsrc(mimeType, track.RID(), ssrc)
 
 	// bitrates is 0: per-layer bitrates come with simulcast channels
@@ -524,8 +530,20 @@ func (t *MediaTrack) AddRelayReceiver(track *relaylink.RelayTrackRemote) (bool, 
 		t.relayBuffers = make(map[uint32]*buffer.Buffer)
 	}
 	t.relayBuffers[track.ChannelID()] = buff
+	if t.relaySSRCChannels == nil {
+		t.relaySSRCChannels = make(map[uint32]uint32)
+	}
+	t.relaySSRCChannels[ssrc] = track.ChannelID()
 	t.lock.Unlock()
 	return newCodec, nil
+}
+
+// RelayChannelForSSRC returns the RelayLink channel ID associated with a relayed stream's SSRC.
+func (t *MediaTrack) RelayChannelForSSRC(ssrc uint32) (uint32, bool) {
+	t.lock.RLock()
+	chID, ok := t.relaySSRCChannels[ssrc]
+	t.lock.RUnlock()
+	return chID, ok
 }
 
 // WriteRelayRTP feeds one RTP packet received as MediaRtp on channelID into the Buffer of that channel.
@@ -567,6 +585,40 @@ func (t *MediaTrack) RelayChannels(alloc func() uint32) []relaylink.TrackChannel
 	}
 
 	mimeType, payloadType, clockRate, channels, fmtp := relayChannelCodec(receiver.Codec())
+	headerExts := receiver.HeaderExtensions()
+
+	if t.Kind() == livekit.TrackType_VIDEO && t.IsSimulcast() {
+		wr, ok := receiver.(*sfu.WebRTCReceiver)
+		if !ok {
+			return nil
+		}
+		ssrcs := wr.LayerSSRCs()
+		if len(ssrcs) == 0 {
+			return nil
+		}
+		ti := t.MediaTrackReceiver.TrackInfo()
+		dtos := make([]relaylink.TrackChannelDTO, 0, len(ssrcs))
+		for layer := int32(0); layer <= buffer.DefaultMaxLayerSpatial; layer++ {
+			ssrc, exists := ssrcs[layer]
+			if !exists {
+				continue
+			}
+			dtos = append(dtos, relaylink.TrackChannelDTO{
+				ChannelID:        alloc(),
+				MediaConn:        relayVideoMediaConn,
+				SSRC:             ssrc,
+				Quality:          buffer.SpatialLayerToVideoQuality(layer, ti),
+				MimeType:         mimeType,
+				PayloadType:      payloadType,
+				ClockRate:        clockRate,
+				Channels:         channels,
+				Fmtp:             fmtp,
+				HeaderExtensions: headerExts,
+			})
+		}
+		return dtos
+	}
+
 	ch := relaylink.TrackChannelDTO{
 		ChannelID:        alloc(),
 		MediaConn:        relayAudioMediaConn,
@@ -576,7 +628,7 @@ func (t *MediaTrack) RelayChannels(alloc func() uint32) []relaylink.TrackChannel
 		ClockRate:        clockRate,
 		Channels:         channels,
 		Fmtp:             fmtp,
-		HeaderExtensions: receiver.HeaderExtensions(),
+		HeaderExtensions: headerExts,
 	}
 	if t.Kind() == livekit.TrackType_VIDEO {
 		// a single-layer video track is one channel on a video media connection, at HIGH quality
@@ -586,14 +638,14 @@ func (t *MediaTrack) RelayChannels(alloc func() uint32) []relaylink.TrackChannel
 	return []relaylink.TrackChannelDTO{ch}
 }
 
-// RequestKeyFrame asks the publisher for a keyframe of a video track, for a RelayLink peer that needs one.
-// The request is throttled like any PLI, and it is a no-op for other kinds of track.
-func (t *MediaTrack) RequestKeyFrame() {
+// RequestKeyFrame asks the publisher for a keyframe of a video track's spatial layer, for a RelayLink peer
+// that needs one. The request is throttled like any PLI, and it is a no-op for other kinds of track.
+func (t *MediaTrack) RequestKeyFrame(layer int32) {
 	if t.Kind() != livekit.TrackType_VIDEO {
 		return
 	}
 	if receiver := t.MediaTrackReceiver.PrimaryReceiver(); receiver != nil {
-		receiver.SendPLI(0, false)
+		receiver.SendPLI(layer, false)
 	}
 }
 
@@ -672,6 +724,7 @@ func (t *MediaTrack) closeRelayBuffers() {
 	t.lock.Lock()
 	buffers := t.relayBuffers
 	t.relayBuffers = nil
+	t.relaySSRCChannels = nil
 	t.lock.Unlock()
 
 	for _, buff := range buffers {

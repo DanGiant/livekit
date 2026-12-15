@@ -538,8 +538,8 @@ type MediaTrack interface {
 
 	// relays
 	AddRelay(relayParticipant *relay.RelayParticipant) (RelayedTrack, error)
-	// AddLinkRelay relays the track to destNodeID over a RelayLink, writing RTP to sender
-	AddLinkRelay(destNodeID livekit.NodeID, sender sfu.LocalTrackSender, rLogger logger.Logger) (RelayedTrack, error)
+	// AddLinkRelay relays the track to destNodeID over a RelayLink, writing RTP to senders (indexed by spatial layer for simulcast)
+	AddLinkRelay(destNodeID livekit.NodeID, senders []sfu.LocalTrackSender, rLogger logger.Logger) (RelayedTrack, error)
 	RemoveRelay(destNodeID livekit.NodeID, isExpectedToResume bool)
 	// RelayChannels describes the RelayLink channels that carry the track, allocating IDs with alloc
 	RelayChannels(alloc func() uint32) []relaylink.TrackChannelDTO

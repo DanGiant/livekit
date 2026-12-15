@@ -5,6 +5,8 @@ import (
 	"github.com/livekit/livekit-server/pkg/rtc/relaylink"
 	"github.com/livekit/livekit-server/pkg/rtc/relaylink/fbs"
 	"github.com/livekit/livekit-server/pkg/rtc/types"
+	"github.com/livekit/livekit-server/pkg/sfu"
+	"github.com/livekit/livekit-server/pkg/sfu/buffer"
 	"github.com/livekit/protocol/livekit"
 	"github.com/livekit/protocol/logger"
 	"go.uber.org/atomic"
@@ -40,6 +42,12 @@ type RemoteRoomParams struct {
 	RelayAddr string
 }
 
+// channelRelayTarget pairs a relayed track with the spatial layer carried by a TrackChannel.
+type channelRelayTarget struct {
+	relayedTrack types.RelayedTrack
+	layer        int32
+}
+
 type RemoteRoom struct {
 	params               RemoteRoomParams
 	logger               logger.Logger
@@ -49,7 +57,7 @@ type RemoteRoom struct {
 	remoteNodeID         livekit.NodeID
 	relayAddr            string
 	participantRelayings map[livekit.ParticipantID]*participantRelaying
-	channelTracks        map[uint32]types.RelayedTrack // channelTracks maps the TrackChannel of each relayed track to its relay, for KeyFrameRequest from the peer
+	channelTracks        map[uint32]channelRelayTarget // channelTracks maps the TrackChannel of each relayed track to its relay and layer, for KeyFrameRequest from the peer
 	reconcileCh          chan livekit.ParticipantID
 	closeCh              chan struct{}
 	doneCh               chan struct{}
@@ -67,7 +75,7 @@ func NewRemoteRoom(params RemoteRoomParams) *RemoteRoom {
 		remoteNodeID:         params.RemoteNodeID,
 		relayAddr:            params.RelayAddr,
 		participantRelayings: make(map[livekit.ParticipantID]*participantRelaying),
-		channelTracks:        make(map[uint32]types.RelayedTrack),
+		channelTracks:        make(map[uint32]channelRelayTarget),
 		reconcileCh:          make(chan livekit.ParticipantID, 50),
 		closeCh:              make(chan struct{}),
 		doneCh:               make(chan struct{}),
@@ -420,91 +428,180 @@ func (m *RemoteRoom) syncTrackRelays(r *participantRelaying) {
 }
 
 // relayTrack announces a track to the peer with TrackPublish, then starts writing its RTP as MediaRtp.
-// Audio and single-layer video are relayed. Simulcast video waits for the per-layer channels.
+// Audio, single-layer video, and simulcast video (one TrackChannel and FbTrackSender per spatial layer)
+// are relayed. For simulcast tracks already relayed, any newly-arrived layers are attached incrementally.
 func (m *RemoteRoom) relayTrack(r *participantRelaying, participant types.LocalParticipant, track types.MediaTrack) {
-	if track.Kind() == livekit.TrackType_VIDEO && track.IsSimulcast() {
-		return
-	}
+	isSimulcast := track.Kind() == livekit.TrackType_VIDEO && track.IsSimulcast()
 
 	r.lock.RLock()
-	_, relayed := r.tracks[track.ID()]
+	existing := r.tracks[track.ID()]
+	var relayedQualities map[livekit.VideoQuality]uint32
+	if existing != nil && isSimulcast {
+		if qs := r.relayedQualities[track.ID()]; qs != nil {
+			relayedQualities = make(map[livekit.VideoQuality]uint32, len(qs))
+			for q, id := range qs {
+				relayedQualities[q] = id
+			}
+		}
+	}
 	r.lock.RUnlock()
-	if relayed {
+
+	if existing != nil && !isSimulcast {
 		return
 	}
 
 	roomID := relaylink.RoomID(string(m.room.Name()))
-	channels := track.RelayChannels(m.roomManager.NextRelayChannelID)
-	if len(channels) == 0 {
+	allChannels := track.RelayChannels(m.roomManager.NextRelayChannelID)
+	if len(allChannels) == 0 {
 		// no receiver yet, the next reconcile tick retries
 		return
 	}
 
-	sender, err := m.roomManager.NewRelayTrackSender(m.remoteNodeID, roomID, channels[0])
-	if err != nil {
-		r.logger.Debugw("relay track sender not ready, will retry", "err", err, "trackID", track.ID(),
-			"remoteNodeID", m.remoteNodeID)
-		return
+	var channels []relaylink.TrackChannelDTO
+	if existing != nil {
+		for _, ch := range allChannels {
+			if _, ok := relayedQualities[ch.Quality]; !ok {
+				channels = append(channels, ch)
+			}
+		}
+		if len(channels) == 0 {
+			return
+		}
+	} else {
+		channels = allChannels
 	}
 
-	// the peer learns the track before its media: TrackPublish goes out first, the sender is bound after it
+	ti := track.ToProto()
+	type channelSender struct {
+		channel relaylink.TrackChannelDTO
+		layer   int32
+		sender  *relaylink.FbTrackSender
+	}
+	created := make([]channelSender, 0, len(channels))
+	closeCreated := func() {
+		for _, cs := range created {
+			cs.sender.Close()
+		}
+	}
+
+	for _, ch := range channels {
+		layer := spatialLayerForChannel(isSimulcast, ti, ch)
+		sender, err := m.roomManager.NewRelayTrackSender(m.remoteNodeID, roomID, ch)
+		if err != nil {
+			closeCreated()
+			r.logger.Debugw("relay track sender not ready, will retry", "err", err, "trackID", track.ID(),
+				"remoteNodeID", m.remoteNodeID)
+			return
+		}
+		created = append(created, channelSender{channel: ch, layer: layer, sender: sender})
+	}
+
+	// the peer learns the track/channels before their media: TrackPublish goes out first, senders are bound after it
 	env := relaylink.EncodeTrackPublish(0, relaylink.TrackPublishDTO{
 		RoomID:         roomID,
 		ParticipantSID: participant.ID(),
-		Track:          track.ToProto(),
+		Track:          ti,
 		Channels:       channels,
 	})
 	if err := m.roomManager.SendRelayEnvelope(m.remoteNodeID, env); err != nil {
-		sender.Close()
+		closeCreated()
 		r.logger.Debugw("send track publish failed, will retry", "err", err, "trackID", track.ID(),
 			"remoteNodeID", m.remoteNodeID)
 		return
 	}
 
-	relayedTrack, err := track.AddLinkRelay(m.remoteNodeID, sender, r.logger)
-	if err != nil {
-		sender.Close()
-		r.logger.Warnw("add link relay failed", err, "trackID", track.ID(), "remoteNodeID", m.remoteNodeID)
-		return
+	relayedTrack := existing
+	if relayedTrack == nil {
+		senderSliceLen := 1
+		if isSimulcast {
+			senderSliceLen = int(buffer.DefaultMaxLayerSpatial) + 1
+		}
+		senders := make([]sfu.LocalTrackSender, senderSliceLen)
+		for _, cs := range created {
+			if cs.layer >= 0 && int(cs.layer) < len(senders) {
+				senders[cs.layer] = cs.sender
+			}
+		}
+		var err error
+		relayedTrack, err = track.AddLinkRelay(m.remoteNodeID, senders, r.logger)
+		if err != nil {
+			closeCreated()
+			r.logger.Warnw("add link relay failed", err, "trackID", track.ID(), "remoteNodeID", m.remoteNodeID)
+			return
+		}
+	} else if dt := relayedTrack.DownTrack(); dt != nil {
+		for _, cs := range created {
+			dt.SetLocalTrackSender(cs.layer, cs.sender)
+		}
 	}
-	sender.SetBound(true)
+
+	for _, cs := range created {
+		cs.sender.SetBound(true)
+	}
 
 	m.lock.Lock()
-	m.channelTracks[channels[0].ChannelID] = relayedTrack
+	for _, cs := range created {
+		m.channelTracks[cs.channel.ChannelID] = channelRelayTarget{
+			relayedTrack: relayedTrack,
+			layer:        cs.layer,
+		}
+	}
 	m.lock.Unlock()
 
 	r.lock.Lock()
 	r.tracks[track.ID()] = relayedTrack
+	if isSimulcast {
+		if r.relayedQualities[track.ID()] == nil {
+			r.relayedQualities[track.ID()] = make(map[livekit.VideoQuality]uint32)
+		}
+		for _, cs := range created {
+			r.relayedQualities[track.ID()][cs.channel.Quality] = cs.channel.ChannelID
+		}
+	}
 	r.lock.Unlock()
+
 	r.logger.Debugw("track relayed over relay link", "trackID", track.ID(), "remoteNodeID", m.remoteNodeID,
-		"channelID", channels[0].ChannelID)
+		"channels", len(created), "firstChannelID", created[0].channel.ChannelID)
 
 	// the peer may have missed the keyframe sent before the sender was bound: ask the publisher for one now
 	if track.Kind() == livekit.TrackType_VIDEO {
-		requestKeyFrame(track)
+		for _, cs := range created {
+			requestKeyFrame(track, cs.layer)
+		}
 	}
+}
+
+func spatialLayerForChannel(isSimulcast bool, ti *livekit.TrackInfo, ch relaylink.TrackChannelDTO) int32 {
+	if !isSimulcast {
+		return 0
+	}
+	layer := buffer.VideoQualityToSpatialLayer(ch.Quality, ti)
+	if layer == buffer.InvalidLayerSpatial {
+		return 0
+	}
+	return layer
 }
 
 // RequestKeyFrame handles a KeyFrameRequest from the peer: it asks the publisher of channelID for a keyframe.
 // An unknown channel is ignored, the track may already be gone.
 func (m *RemoteRoom) RequestKeyFrame(channelID uint32) {
 	m.lock.RLock()
-	relayedTrack := m.channelTracks[channelID]
+	target, ok := m.channelTracks[channelID]
 	m.lock.RUnlock()
-	if relayedTrack == nil {
+	if !ok || target.relayedTrack == nil {
 		return
 	}
-	requestKeyFrame(relayedTrack.MediaTrack())
+	requestKeyFrame(target.relayedTrack.MediaTrack(), target.layer)
 }
 
 // keyFrameRequester is implemented by the local tracks that can ask their publisher for a keyframe.
 type keyFrameRequester interface {
-	RequestKeyFrame()
+	RequestKeyFrame(layer int32)
 }
 
-func requestKeyFrame(track types.MediaTrack) {
+func requestKeyFrame(track types.MediaTrack, layer int32) {
 	if kf, ok := track.(keyFrameRequester); ok {
-		kf.RequestKeyFrame()
+		kf.RequestKeyFrame(layer)
 	}
 }
 
@@ -513,12 +610,13 @@ func (m *RemoteRoom) closeTrackRelays(r *participantRelaying) {
 	r.lock.Lock()
 	tracks := r.tracks
 	r.tracks = make(map[livekit.TrackID]types.RelayedTrack)
+	r.relayedQualities = make(map[livekit.TrackID]map[livekit.VideoQuality]uint32)
 	r.lock.Unlock()
 
 	m.lock.Lock()
-	for channelID, relayedTrack := range m.channelTracks {
+	for channelID, target := range m.channelTracks {
 		for _, closing := range tracks {
-			if relayedTrack == closing {
+			if target.relayedTrack == closing {
 				delete(m.channelTracks, channelID)
 			}
 		}
@@ -596,6 +694,8 @@ type participantRelaying struct {
 	state   RelayingStatus
 	// tracks are the tracks of participant relayed over the link, by track ID
 	tracks map[livekit.TrackID]types.RelayedTrack
+	// relayedQualities tracks which simulcast qualities of a track have already been announced, by track ID
+	relayedQualities map[livekit.TrackID]map[livekit.VideoQuality]uint32
 
 	relayStartedAt atomic.Pointer[time.Time]
 	relayAt        atomic.Pointer[time.Time]
@@ -603,10 +703,11 @@ type participantRelaying struct {
 
 func newParticipantRelaying(participantID livekit.ParticipantID, destNodeID livekit.NodeID, l logger.Logger) *participantRelaying {
 	s := &participantRelaying{
-		participantID: participantID,
-		destNodeID:    destNodeID,
-		logger:        l,
-		tracks:        make(map[livekit.TrackID]types.RelayedTrack),
+		participantID:    participantID,
+		destNodeID:       destNodeID,
+		logger:           l,
+		tracks:           make(map[livekit.TrackID]types.RelayedTrack),
+		relayedQualities: make(map[livekit.TrackID]map[livekit.VideoQuality]uint32),
 	}
 	t := time.Now()
 	s.relayAt.Store(&t)

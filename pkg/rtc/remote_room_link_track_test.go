@@ -15,6 +15,7 @@
 package rtc
 
 import (
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -121,10 +122,23 @@ func TestRemoteRoom_RelaysAudioTrackOnceAfterJoin(t *testing.T) {
 type keyFrameTrack struct {
 	*typesfakes.FakeMediaTrack
 	keyFrameRequests atomic.Int32
+	mu               sync.Mutex
+	requestedLayers  []int32
 }
 
-func (k *keyFrameTrack) RequestKeyFrame() {
+func (k *keyFrameTrack) RequestKeyFrame(layer int32) {
 	k.keyFrameRequests.Add(1)
+	k.mu.Lock()
+	k.requestedLayers = append(k.requestedLayers, layer)
+	k.mu.Unlock()
+}
+
+func (k *keyFrameTrack) layersRequested() []int32 {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	out := make([]int32, len(k.requestedLayers))
+	copy(out, k.requestedLayers)
+	return out
 }
 
 // A single-layer video track is relayed on the video media connection. The publisher is asked for a keyframe
@@ -188,4 +202,95 @@ func TestRemoteRoom_RelaysVideoAndAnswersKeyFrameRequest(t *testing.T) {
 	}, 3*time.Second, 10*time.Millisecond)
 	rr.RequestKeyFrame(5)
 	require.Equal(t, int32(2), video.keyFrameRequests.Load())
+}
+
+// Simulcast video: each active spatial layer gets its own TrackChannel and FbTrackSender, late-arriving
+// layers publish incrementally, and KeyFrameRequest routes to the exact spatial layer of that channel.
+func TestRemoteRoom_RelaysSimulcastVideoLayersAndKeyFrames(t *testing.T) {
+	rm, local := newRemoteRoomForRelayLinkTest(t)
+
+	ti := &livekit.TrackInfo{
+		Sid:       "TR_sim",
+		Name:      "cam",
+		Type:      livekit.TrackType_VIDEO,
+		Simulcast: true,
+		Layers: []*livekit.VideoLayer{
+			{Quality: livekit.VideoQuality_LOW},
+			{Quality: livekit.VideoQuality_MEDIUM},
+			{Quality: livekit.VideoQuality_HIGH},
+		},
+	}
+
+	video := &keyFrameTrack{FakeMediaTrack: &typesfakes.FakeMediaTrack{}}
+	video.IDReturns("TR_sim")
+	video.KindReturns(livekit.TrackType_VIDEO)
+	video.IsSimulcastReturns(true)
+	video.ToProtoReturns(ti)
+
+	chLow := relaylink.TrackChannelDTO{
+		ChannelID: 10, MediaConn: 1, SSRC: 1001, Quality: livekit.VideoQuality_LOW,
+		MimeType: webrtc.MimeTypeVP8, PayloadType: 96, ClockRate: 90000,
+	}
+	chMed := relaylink.TrackChannelDTO{
+		ChannelID: 11, MediaConn: 1, SSRC: 1002, Quality: livekit.VideoQuality_MEDIUM,
+		MimeType: webrtc.MimeTypeVP8, PayloadType: 96, ClockRate: 90000,
+	}
+	chHigh := relaylink.TrackChannelDTO{
+		ChannelID: 12, MediaConn: 1, SSRC: 1003, Quality: livekit.VideoQuality_HIGH,
+		MimeType: webrtc.MimeTypeVP8, PayloadType: 96, ClockRate: 90000,
+	}
+
+	// Initially LOW and MEDIUM are available
+	video.RelayChannelsReturns([]relaylink.TrackChannelDTO{chLow, chMed})
+	video.AddLinkRelayReturns(&RelayedTrack{params: RelayedTrackParams{MediaTrack: video}}, nil)
+	local.GetPublishedTracksReturns([]types.MediaTrack{video})
+
+	mgr := &fakeLinkRoomManager{
+		fakeRelayEnvelopeSender: &fakeRelayEnvelopeSender{},
+		writer:                  &fakeMediaWriter{ready: true},
+	}
+	rr := NewRemoteRoom(RemoteRoomParams{
+		Logger:       logger.GetLogger(),
+		RoomManager:  mgr,
+		Room:         rm,
+		RemoteNodeID: "ND_remote",
+	})
+	defer rr.Close()
+
+	rr.AddParticipant(local.ID())
+	require.Eventually(t, func() bool {
+		return mgr.count() == 2 && video.AddLinkRelayCallCount() == 1
+	}, 3*time.Second, 10*time.Millisecond)
+
+	dto, err := relaylink.DecodeTrackPublish(mgr.at(1))
+	require.NoError(t, err)
+	require.Len(t, dto.Channels, 2)
+	require.Equal(t, uint32(10), dto.Channels[0].ChannelID)
+	require.Equal(t, uint32(11), dto.Channels[1].ChannelID)
+
+	_, senders, _ := video.AddLinkRelayArgsForCall(0)
+	require.Len(t, senders, 3)
+	require.NotNil(t, senders[0])
+	require.NotNil(t, senders[1])
+	require.Nil(t, senders[2])
+
+	// Late-arriving HIGH layer publishes incrementally without calling AddLinkRelay a second time
+	video.RelayChannelsReturns([]relaylink.TrackChannelDTO{chLow, chMed, chHigh})
+	rr.OnTrackPublished(local.ID())
+	require.Eventually(t, func() bool { return mgr.count() == 3 }, 3*time.Second, 10*time.Millisecond)
+	require.Equal(t, 1, video.AddLinkRelayCallCount())
+
+	dto2, err := relaylink.DecodeTrackPublish(mgr.at(2))
+	require.NoError(t, err)
+	require.Len(t, dto2.Channels, 1)
+	require.Equal(t, uint32(12), dto2.Channels[0].ChannelID)
+	require.Equal(t, livekit.VideoQuality_HIGH, dto2.Channels[0].Quality)
+
+	// Per-channel KeyFrameRequest routes to the matching spatial layer
+	before := len(video.layersRequested())
+	rr.RequestKeyFrame(12) // HIGH -> layer 2
+	rr.RequestKeyFrame(11) // MEDIUM -> layer 1
+	rr.RequestKeyFrame(10) // LOW -> layer 0
+	got := video.layersRequested()[before:]
+	require.Equal(t, []int32{2, 1, 0}, got)
 }

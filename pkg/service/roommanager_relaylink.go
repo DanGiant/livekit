@@ -181,6 +181,7 @@ func (r *RoomManager) NewRelayTrackSender(remoteNode livekit.NodeID, roomID uint
 		Writer:    link,
 		ChannelID: channel.ChannelID,
 		MediaConn: int(channel.MediaConn),
+		Layer:     byte(channel.Quality),
 		RoomID:    roomID,
 	})
 }

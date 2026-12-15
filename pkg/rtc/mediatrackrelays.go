@@ -334,11 +334,12 @@ func (t *MediaTrackRelays) AddRelay(rp *relay.RelayParticipant, wr *WrappedRecei
 	return relayedTrack, nil
 }
 
-// AddLinkRelay relays the track to destNodeID over a RelayLink. The RelayDownTrack writes RTP to sender, which
-// sends it to the peer as MediaRtp. The sender is not bound yet, the caller binds it once TrackPublish is sent.
+// AddLinkRelay relays the track to destNodeID over a RelayLink. The RelayDownTrack writes RTP to senders
+// (indexed by spatial layer for simulcast), which send it to the peer as MediaRtp. Senders are not bound yet;
+// the caller binds them once TrackPublish is sent.
 func (t *MediaTrackRelays) AddLinkRelay(
 	destNodeID livekit.NodeID,
-	sender sfu.LocalTrackSender,
+	senders []sfu.LocalTrackSender,
 	rLogger logger.Logger,
 	wr *WrappedReceiver,
 ) (types.RelayedTrack, error) {
@@ -370,7 +371,7 @@ func (t *MediaTrackRelays) AddLinkRelay(
 		PlayoutDelayLimit: &livekit.PlayoutDelay{Enabled: false},
 		Logger:            LoggerWithTrack(rLogger.WithComponent(sutils.ComponentRelay), trackID, false),
 		IsSimulcast:       track.IsSimulcast(),
-		LocalTrackSenders: []sfu.LocalTrackSender{sender},
+		LocalTrackSenders: senders,
 	})
 	if err != nil {
 		rLogger.Errorw("add link relay: create relay downtrack failed", err,

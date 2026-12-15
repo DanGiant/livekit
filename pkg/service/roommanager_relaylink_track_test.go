@@ -274,9 +274,128 @@ func TestRelayLinkKeyFrameRequest_VideoReachesOrigin(t *testing.T) {
 	}, 10*time.Second, 20*time.Millisecond)
 
 	// a subscriber of B needs a keyframe: B asks A for it on the channel
-	keyFrameRequester, ok := relayed.(interface{ RequestKeyFrame() })
+	keyFrameRequester, ok := relayed.(interface{ RequestKeyFrame(layer int32) })
 	require.True(t, ok)
-	keyFrameRequester.RequestKeyFrame()
+	keyFrameRequester.RequestKeyFrame(0)
+	require.Eventually(t, func() bool {
+		return a.seen.count(fbs.EnvelopeBodyKeyFrameRequest) >= 1
+	}, 10*time.Second, 20*time.Millisecond)
+}
+
+// Node A publishes a 3-layer simulcast video track over 3 TrackChannels (LOW, MEDIUM, HIGH) and streams RTP
+// on each channel. Node B attaches all 3 layers to a single RelayIn track and receives packets from every layer.
+// A subsequent TrackPublish adding a late-arriving layer also attaches to the same track without duplicating it.
+func TestRelayLinkSimulcast_MultipleChannelsReachRelayIn(t *testing.T) {
+	a := newRelayTestNode(t, "alice")
+	b := newRelayTestNode(t, "bob")
+	connectRelayTestNodes(t, a, b)
+
+	roomID := relaylink.RoomID(string(relayIntegrationRoomName))
+	chLow := relaylink.TrackChannelDTO{
+		ChannelID:   a.rm.NextRelayChannelID(),
+		MediaConn:   1,
+		SSRC:        6001,
+		Quality:     livekit.VideoQuality_LOW,
+		MimeType:    webrtc.MimeTypeVP8,
+		PayloadType: 96,
+		ClockRate:   90000,
+	}
+	chMed := relaylink.TrackChannelDTO{
+		ChannelID:   a.rm.NextRelayChannelID(),
+		MediaConn:   1,
+		SSRC:        6002,
+		Quality:     livekit.VideoQuality_MEDIUM,
+		MimeType:    webrtc.MimeTypeVP8,
+		PayloadType: 96,
+		ClockRate:   90000,
+	}
+	chHigh := relaylink.TrackChannelDTO{
+		ChannelID:   a.rm.NextRelayChannelID(),
+		MediaConn:   1,
+		SSRC:        6003,
+		Quality:     livekit.VideoQuality_HIGH,
+		MimeType:    webrtc.MimeTypeVP8,
+		PayloadType: 96,
+		ClockRate:   90000,
+	}
+	track := &livekit.TrackInfo{
+		Sid:       "TR_sim_cam",
+		Name:      "cam",
+		Type:      livekit.TrackType_VIDEO,
+		Source:    livekit.TrackSource_CAMERA,
+		Simulcast: true,
+		MimeType:  webrtc.MimeTypeVP8,
+		Layers: []*livekit.VideoLayer{
+			{Quality: livekit.VideoQuality_LOW, Ssrc: 6001},
+			{Quality: livekit.VideoQuality_MEDIUM, Ssrc: 6002},
+			{Quality: livekit.VideoQuality_HIGH, Ssrc: 6003},
+		},
+	}
+
+	// Publish LOW and MEDIUM first
+	publish1 := relaylink.EncodeTrackPublish(0, relaylink.TrackPublishDTO{
+		RoomID:         roomID,
+		ParticipantSID: a.local.ID(),
+		Track:          track,
+		Channels:       []relaylink.TrackChannelDTO{chLow, chMed},
+	})
+	require.NoError(t, a.rm.SendRelayEnvelope(b.node.NodeID(), publish1))
+
+	var relayed types.MediaTrack
+	require.Eventually(t, func() bool {
+		p := b.room.GetParticipantByID(a.local.ID())
+		if p == nil || len(p.GetPublishedTracks()) != 1 {
+			return false
+		}
+		relayed = p.GetPublishedTracks()[0]
+		return true
+	}, 10*time.Second, 20*time.Millisecond)
+	require.True(t, relayed.IsSimulcast())
+
+	// Publish HIGH incrementally for the same track SID
+	publish2 := relaylink.EncodeTrackPublish(0, relaylink.TrackPublishDTO{
+		RoomID:         roomID,
+		ParticipantSID: a.local.ID(),
+		Track:          track,
+		Channels:       []relaylink.TrackChannelDTO{chHigh},
+	})
+	require.NoError(t, a.rm.SendRelayEnvelope(b.node.NodeID(), publish2))
+	require.Eventually(t, func() bool {
+		_, ok := b.rm.relayRoutes.Load(relayRouteKey{origin: a.node.NodeID(), roomID: roomID, channelID: chHigh.ChannelID})
+		return ok
+	}, 10*time.Second, 20*time.Millisecond)
+	// Still only 1 published track on the RelayIn participant
+	require.Len(t, b.room.GetParticipantByID(a.local.ID()).GetPublishedTracks(), 1)
+
+	// Stream 2 packets on each of the 3 channels
+	const pktsPerLayer = 2
+	for _, ch := range []relaylink.TrackChannelDTO{chLow, chMed, chHigh} {
+		sender, err := a.rm.NewRelayTrackSender(b.node.NodeID(), roomID, ch)
+		require.NoError(t, err)
+		sender.SetBound(true)
+		for seq := uint16(1); seq <= pktsPerLayer; seq++ {
+			require.NoError(t, sender.WriteRTP(&rtp.Packet{
+				Header: rtp.Header{
+					Version:        2,
+					PayloadType:    96,
+					SequenceNumber: seq,
+					Timestamp:      uint32(seq) * 3000,
+					SSRC:           ch.SSRC,
+				},
+				Payload: []byte{0x10, 0x00, 0x00},
+			}, nil))
+		}
+	}
+
+	require.Eventually(t, func() bool {
+		stats := trackStatsOf(relayed)
+		return stats != nil && stats.Packets >= 3*pktsPerLayer
+	}, 10*time.Second, 20*time.Millisecond)
+
+	// KeyFrameRequest on layer 2 (HIGH) reaches A
+	kf, ok := relayed.(interface{ RequestKeyFrame(layer int32) })
+	require.True(t, ok)
+	kf.RequestKeyFrame(2)
 	require.Eventually(t, func() bool {
 		return a.seen.count(fbs.EnvelopeBodyKeyFrameRequest) >= 1
 	}, 10*time.Second, 20*time.Millisecond)

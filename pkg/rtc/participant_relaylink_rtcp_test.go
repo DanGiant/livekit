@@ -19,8 +19,6 @@ import (
 
 	"github.com/pion/rtcp"
 	"github.com/stretchr/testify/require"
-
-	"github.com/livekit/livekit-server/pkg/rtc/relaylink"
 )
 
 // Only a PLI or FIR of a relayed track's SSRC becomes a KeyFrameRequest for its channel. Other RTCP is dropped.
@@ -29,9 +27,13 @@ func TestRelayRTCP_ForwardsKeyFrameRequestsToChannel(t *testing.T) {
 	p := &ParticipantImpl{params: ParticipantParams{
 		RelayKeyFrameRequest: func(channelID uint32) { requested = append(requested, channelID) },
 	}}
-	handler := p.relayRTCP([]relaylink.TrackChannelDTO{
-		{ChannelID: 3, SSRC: 1001},
-		{ChannelID: 4, SSRC: 1002},
+	bySSRC := map[uint32]uint32{
+		1001: 3,
+		1002: 4,
+	}
+	handler := p.relayRTCP(func(ssrc uint32) (uint32, bool) {
+		chID, ok := bySSRC[ssrc]
+		return chID, ok
 	})
 
 	handler([]rtcp.Packet{
@@ -46,7 +48,7 @@ func TestRelayRTCP_ForwardsKeyFrameRequestsToChannel(t *testing.T) {
 // Without a callback there is nowhere to send the request, so RTCP is simply dropped.
 func TestRelayRTCP_NoCallbackDropsFeedback(t *testing.T) {
 	p := &ParticipantImpl{}
-	handler := p.relayRTCP([]relaylink.TrackChannelDTO{{ChannelID: 3, SSRC: 1001}})
+	handler := p.relayRTCP(func(ssrc uint32) (uint32, bool) { return 3, ssrc == 1001 })
 	require.NotPanics(t, func() {
 		handler([]rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: 1001}})
 	})

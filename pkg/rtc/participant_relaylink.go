@@ -24,6 +24,8 @@ import (
 
 	"github.com/livekit/livekit-server/pkg/rtc/relaylink"
 	"github.com/livekit/livekit-server/pkg/rtc/types"
+	"github.com/livekit/livekit-server/pkg/sfu"
+	"github.com/livekit/livekit-server/pkg/sfu/buffer"
 )
 
 var (
@@ -35,6 +37,7 @@ var (
 // AddRelayTrack publishes a track that a peer node announced with TrackPublish. It only applies to a RelayIn
 // participant. Each channel is fed by WriteRelayRTP, so the track has no signal request and no PeerConnection.
 // Subscribers of the room are subscribed to it like any other published track.
+// When a simulcast track already exists, additional TrackPublish messages attach new layer channels to it.
 func (p *ParticipantImpl) AddRelayTrack(ti *livekit.TrackInfo, channels []relaylink.TrackChannelDTO) (types.MediaTrack, error) {
 	if !p.IsRemoteRelay() {
 		return nil, ErrRelayTrackNotRelayIn
@@ -43,16 +46,39 @@ func (p *ParticipantImpl) AddRelayTrack(ti *livekit.TrackInfo, channels []relayl
 		return nil, ErrRelayTrackWithoutChannel
 	}
 
-	mt := p.newMediaTrack("", "", ti, p.relayRTCP(channels))
 	kind := webrtc.RTPCodecTypeAudio
 	if ti.Type == livekit.TrackType_VIDEO {
 		kind = webrtc.RTPCodecTypeVideo
 	}
+
+	trackID := livekit.TrackID(ti.Sid)
+	if existing, ok := p.UpTrackManager.GetPublishedTrack(trackID).(*MediaTrack); ok && existing != nil {
+		for _, ch := range channels {
+			track := relaylink.NewRelayTrackRemote(relaylink.RelayTrackRemoteParams{
+				TrackID:  ti.Sid,
+				StreamID: string(p.ID()),
+				RID:      relayTrackRID(ti, ch, len(channels)),
+				Kind:     kind,
+				Channel:  ch,
+			})
+			if _, err := existing.AddRelayReceiver(track); err != nil && !errors.Is(err, sfu.ErrDuplicateLayer) {
+				p.pubLogger.Warnw("add relay layer receiver failed", err, "trackID", ti.Sid, "channelID", ch.ChannelID)
+				return nil, err
+			}
+		}
+		return existing, nil
+	}
+
+	var mt *MediaTrack
+	mt = p.newMediaTrack("", "", ti, p.relayRTCP(func(ssrc uint32) (uint32, bool) {
+		return mt.RelayChannelForSSRC(ssrc)
+	}))
 	// receivers first: a track is published only once it can receive media
 	for _, ch := range channels {
 		track := relaylink.NewRelayTrackRemote(relaylink.RelayTrackRemoteParams{
 			TrackID:  ti.Sid,
 			StreamID: string(p.ID()),
+			RID:      relayTrackRID(ti, ch, len(channels)),
 			Kind:     kind,
 			Channel:  ch,
 		})
@@ -63,7 +89,6 @@ func (p *ParticipantImpl) AddRelayTrack(ti *livekit.TrackInfo, channels []relayl
 		}
 	}
 
-	trackID := livekit.TrackID(ti.Sid)
 	if p.supervisor != nil {
 		p.supervisor.SetPublishedTrack(trackID, mt)
 	}
@@ -85,20 +110,25 @@ func (p *ParticipantImpl) AddRelayTrack(ti *livekit.TrackInfo, channels []relayl
 	return mt, nil
 }
 
+func relayTrackRID(ti *livekit.TrackInfo, ch relaylink.TrackChannelDTO, numChannels int) string {
+	if ti.Type != livekit.TrackType_VIDEO || (!ti.Simulcast && numChannels <= 1) {
+		return ""
+	}
+	return buffer.VideoQualityToRid(ch.Quality, ti)
+}
+
 // relayRTCP returns the RTCP handler of a relayed track. There is no PeerConnection to send RTCP to, so the
 // only feedback that matters is a keyframe request (PLI or FIR) from a local subscriber, which is forwarded to
 // the origin node for the TrackChannel whose SSRC it names. Other RTCP is dropped.
-func (p *ParticipantImpl) relayRTCP(channels []relaylink.TrackChannelDTO) func([]rtcp.Packet) {
+func (p *ParticipantImpl) relayRTCP(channelForSSRC func(ssrc uint32) (uint32, bool)) func([]rtcp.Packet) {
 	return func(pkts []rtcp.Packet) {
-		if p.params.RelayKeyFrameRequest == nil {
+		if p.params.RelayKeyFrameRequest == nil || channelForSSRC == nil {
 			return
 		}
 		for _, pkt := range pkts {
 			for _, ssrc := range keyFrameRequestSSRCs(pkt) {
-				for _, ch := range channels {
-					if ch.SSRC == ssrc {
-						p.params.RelayKeyFrameRequest(ch.ChannelID)
-					}
+				if chID, ok := channelForSSRC(ssrc); ok {
+					p.params.RelayKeyFrameRequest(chID)
 				}
 			}
 		}
