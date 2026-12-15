@@ -493,3 +493,57 @@ func TestMediaTrackSimulcastRelayChannelsAndForwarding(t *testing.T) {
 		return seen[101] && seen[102] && seen[103]
 	}, 5*time.Second, 10*time.Millisecond)
 }
+
+// Real WebRTC publications wrap their WebRTCReceiver inside a DummyReceiver; primaryRelayReceiver must unwrap
+// it so RelayChannels can read LayerSSRCs for simulcast video tracks.
+func TestPrimaryRelayReceiverUnwrapsDummyReceiver(t *testing.T) {
+	ti := &livekit.TrackInfo{
+		Sid:       "TR_dummy_sim",
+		Name:      "cam",
+		Type:      livekit.TrackType_VIDEO,
+		Simulcast: true,
+		MimeType:  webrtc.MimeTypeVP8,
+		Layers: []*livekit.VideoLayer{
+			{Quality: livekit.VideoQuality_LOW},
+			{Quality: livekit.VideoQuality_HIGH},
+		},
+	}
+	mt, _ := newRelayMediaTrack(t, ti)
+
+	// Simulate a real WebRTC track: DummyReceiver is placed first, then upgraded by AddRelayReceiver / SetupReceiver
+	dummy := NewDummyReceiver(livekit.TrackID(ti.Sid), "ST_cam", webrtc.RTPCodecParameters{
+		RTPCodecCapability: webrtc.RTPCodecCapability{
+			MimeType:  webrtc.MimeTypeVP8,
+			ClockRate: 90000,
+		},
+		PayloadType: 96,
+	}, nil)
+	mt.MediaTrackReceiver.SetupReceiver(dummy, 0, "")
+
+	// Before upgrade, RelayChannels returns nil (DummyReceiver wraps nil)
+	require.Nil(t, mt.RelayChannels(func() uint32 { return 1 }))
+
+	remote := relaylink.NewRelayTrackRemote(relaylink.RelayTrackRemoteParams{
+		TrackID:  ti.Sid,
+		StreamID: "ST_cam",
+		RID:      buffer.QuarterResolution,
+		Kind:     webrtc.RTPCodecTypeVideo,
+		Channel: relaylink.TrackChannelDTO{
+			ChannelID:   1,
+			MediaConn:   1,
+			SSRC:        3001,
+			Quality:     livekit.VideoQuality_LOW,
+			MimeType:    webrtc.MimeTypeVP8,
+			PayloadType: 96,
+			ClockRate:   90000,
+		},
+	})
+	_, err := mt.AddRelayReceiver(remote)
+	require.NoError(t, err)
+
+	channels := mt.RelayChannels(func() uint32 { return 42 })
+	require.Len(t, channels, 1)
+	require.Equal(t, uint32(42), channels[0].ChannelID)
+	require.Equal(t, uint32(3001), channels[0].SSRC)
+	require.Equal(t, livekit.VideoQuality_LOW, channels[0].Quality)
+}

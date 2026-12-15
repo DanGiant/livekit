@@ -662,18 +662,26 @@ func relayChannelCodec(codec webrtc.RTPCodecParameters) (mimeType string, payloa
 	return codec.MimeType, uint8(codec.PayloadType), codec.ClockRate, codec.Channels, codec.SDPFmtpLine
 }
 
-// primaryRelayReceiver returns the receiver that carries the primary codec, skipping RED when a
-// non-RED receiver exists. If the only receiver is RED, it is returned and RelayChannels maps it to Opus.
+// primaryRelayReceiver returns the receiver that carries the primary codec, unwrapping any DummyReceiver
+// placeholder and skipping RED when a non-RED receiver exists. If the only receiver is RED, it is returned
+// and RelayChannels maps it to Opus.
 func primaryRelayReceiver(receivers []sfu.TrackReceiver) sfu.TrackReceiver {
+	var fallback sfu.TrackReceiver
 	for _, r := range receivers {
+		if dr, ok := r.(*DummyReceiver); ok {
+			r = dr.Receiver()
+		}
+		if r == nil {
+			continue
+		}
 		if r.Mime() != mime.MimeTypeRED {
 			return r
 		}
+		if fallback == nil {
+			fallback = r
+		}
 	}
-	if len(receivers) > 0 {
-		return receivers[0]
-	}
-	return nil
+	return fallback
 }
 
 func (t *MediaTrack) GetConnectionScoreAndQuality() (float32, livekit.ConnectionQuality) {
