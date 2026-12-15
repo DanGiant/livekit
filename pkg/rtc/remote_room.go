@@ -814,6 +814,12 @@ func (m *RemoteRoom) participantJoinEnvelope(p types.LocalParticipant) (*fbs.Rel
 	})
 }
 
+// SendDataPacket relays a chat or user DataPacket of a local participant to the peer, which delivers it to its own
+// participants. It fails while the RelayLink is not ready.
+func (m *RemoteRoom) SendDataPacket(dto relaylink.DataPacketRelayDTO) error {
+	return m.roomManager.SendRelayEnvelope(m.remoteNodeID, relaylink.EncodeDataPacketRelay(0, dto))
+}
+
 // SendRoomSnapshot sends the room's relayable local participants to the peer as a RoomSnapshot.
 // The peer upserts them idempotently, so it is safe to send again when a link is (re)established.
 func (m *RemoteRoom) SendRoomSnapshot() error {

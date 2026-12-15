@@ -39,6 +39,7 @@ import (
 	"github.com/livekit/livekit-server/pkg/agent"
 	"github.com/livekit/livekit-server/pkg/config"
 	"github.com/livekit/livekit-server/pkg/routing"
+	"github.com/livekit/livekit-server/pkg/rtc/relaylink"
 	"github.com/livekit/livekit-server/pkg/rtc/types"
 	"github.com/livekit/livekit-server/pkg/sfu"
 	"github.com/livekit/livekit-server/pkg/sfu/buffer"
@@ -1412,7 +1413,98 @@ func (r *Room) onParticipantUpdate(p types.LocalParticipant) {
 }
 
 func (r *Room) onDataPacket(source types.LocalParticipant, kind livekit.DataPacket_Kind, dp *livekit.DataPacket) {
-	BroadcastDataPacketForRoom(r, source, kind, dp, r.Logger)
+	if !BroadcastDataPacketForRoom(r, source, kind, dp, r.Logger) {
+		return
+	}
+	r.relayDataPacketToRemoteRooms(source, kind, dp)
+}
+
+// DeliverRelayedDataPacket delivers a DataPacket that a peer node relayed from its own participants to the local
+// participants. It is not relayed on again, so a packet crosses each RelayLink once and cannot loop.
+func (r *Room) DeliverRelayedDataPacket(kind livekit.DataPacket_Kind, dp *livekit.DataPacket) bool {
+	if !IsRelayableDataPacket(dp) {
+		return false
+	}
+	return BroadcastDataPacketForRoom(r, nil, kind, dp, r.Logger)
+}
+
+// IsRelayableDataPacket reports whether a DataPacket crosses RelayLinks. Only chat and user packets are relayed for now.
+func IsRelayableDataPacket(dp *livekit.DataPacket) bool {
+	switch dp.GetValue().(type) {
+	case *livekit.DataPacket_ChatMessage, *livekit.DataPacket_User:
+		return true
+	default:
+		return false
+	}
+}
+
+// relayDataPacketToRemoteRooms sends a DataPacket of a local source to every peer node that shares the room.
+// A packet addressed only to local participants stays on this node.
+func (r *Room) relayDataPacketToRemoteRooms(source types.LocalParticipant, kind livekit.DataPacket_Kind, dp *livekit.DataPacket) {
+	if !IsRelayableDataPacket(dp) || !r.hasRemoteDestination(dp) {
+		return
+	}
+	remoteRooms := r.GetRemoteRooms()
+	if len(remoteRooms) == 0 {
+		return
+	}
+
+	data, err := proto.Marshal(dp)
+	if err != nil {
+		r.Logger.Errorw("failed to marshal relayed data packet", err)
+		return
+	}
+	dto := relaylink.DataPacketRelayDTO{
+		RoomID:                relaylink.RoomID(string(r.Name())),
+		Kind:                  kind,
+		SenderIdentity:        dp.GetParticipantIdentity(),
+		DestinationIdentities: dp.GetDestinationIdentities(),
+		DestinationSIDs:       dp.GetUser().GetDestinationSids(),
+		Nonce:                 dp.GetUser().GetNonce(),
+		PacketValueType:       relayDataPacketValueType(dp),
+		DataPacketProto:       data,
+	}
+	// the sender SID is only sent with an identity the packet exposes, so a hidden participant stays hidden
+	if source != nil && dto.SenderIdentity != "" {
+		dto.SenderSID = string(source.ID())
+	}
+	for _, remoteRoom := range remoteRooms {
+		if err := remoteRoom.SendDataPacket(dto); err != nil {
+			r.Logger.Debugw("relay data packet failed", "err", err, "remoteNodeID", remoteRoom.GetRemoteNodeID())
+		}
+	}
+}
+
+// hasRemoteDestination reports whether dp may be wanted on a peer node: it is broadcast, or it is addressed to a
+// participant that is not a local one.
+func (r *Room) hasRemoteDestination(dp *livekit.DataPacket) bool {
+	identities := dp.GetDestinationIdentities()
+	sids := dp.GetUser().GetDestinationSids()
+	if len(identities) == 0 && len(sids) == 0 {
+		return true
+	}
+	for _, identity := range identities {
+		if p := r.GetParticipant(livekit.ParticipantIdentity(identity)); p == nil || p.IsRemoteRelay() {
+			return true
+		}
+	}
+	for _, sid := range sids {
+		if p := r.GetParticipantByID(livekit.ParticipantID(sid)); p == nil || p.IsRemoteRelay() {
+			return true
+		}
+	}
+	return false
+}
+
+func relayDataPacketValueType(dp *livekit.DataPacket) byte {
+	switch dp.GetValue().(type) {
+	case *livekit.DataPacket_User:
+		return relaylink.DataPacketValueUser
+	case *livekit.DataPacket_ChatMessage:
+		return relaylink.DataPacketValueChat
+	default:
+		return relaylink.DataPacketValueUnknown
+	}
 }
 
 func (r *Room) onMetrics(source types.Participant, dp *livekit.DataPacket) {
@@ -1890,13 +1982,15 @@ func (r *Room) IsDataMessageUserPacketDuplicate(up *livekit.UserPacket) bool {
 
 // ------------------------------------------------------------
 
-func BroadcastDataPacketForRoom(r types.Room, source types.LocalParticipant, kind livekit.DataPacket_Kind, dp *livekit.DataPacket, logger logger.Logger) {
+// BroadcastDataPacketForRoom delivers dp to the local participants it is addressed to, except source.
+// It returns false when the packet was not delivered: a duplicate user packet, or one that failed to marshal.
+func BroadcastDataPacketForRoom(r types.Room, source types.LocalParticipant, kind livekit.DataPacket_Kind, dp *livekit.DataPacket, logger logger.Logger) bool {
 	dp.Kind = kind // backward compatibility
 	dest := dp.GetUser().GetDestinationSids()
 	if u := dp.GetUser(); u != nil {
 		if r.IsDataMessageUserPacketDuplicate(u) {
 			logger.Infow("dropping duplicate data message", "nonce", u.Nonce)
-			return
+			return false
 		}
 		if len(dp.DestinationIdentities) == 0 {
 			dp.DestinationIdentities = u.DestinationIdentities
@@ -1936,7 +2030,7 @@ func BroadcastDataPacketForRoom(r types.Room, source types.LocalParticipant, kin
 			dpData, err = proto.Marshal(dp)
 			if err != nil {
 				logger.Errorw("failed to marshal data packet", err)
-				return
+				return false
 			}
 		}
 		destParticipants = append(destParticipants, op)
@@ -1945,6 +2039,7 @@ func BroadcastDataPacketForRoom(r types.Room, source types.LocalParticipant, kin
 	utils.ParallelExec(destParticipants, dataForwardLoadBalanceThreshold, 1, func(op types.LocalParticipant) {
 		op.SendDataPacket(kind, dpData)
 	})
+	return true
 }
 
 func BroadcastMetricsForRoom(r types.Room, source types.Participant, dp *livekit.DataPacket, logger logger.Logger) {

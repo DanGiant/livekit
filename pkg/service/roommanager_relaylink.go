@@ -19,6 +19,8 @@ import (
 	"errors"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/livekit/protocol/auth"
 	"github.com/livekit/protocol/livekit"
 	"github.com/livekit/protocol/logger"
@@ -308,6 +310,19 @@ func (r *RoomManager) onRelayEnvelope(link *relaylink.Link, env *fbs.RelayEnvelo
 		}
 		r.routeSenderReport(origin, env.RoomId, dto)
 
+	case fbs.EnvelopeBodyDataPacketRelay:
+		dto, err := relaylink.DecodeDataPacketRelay(env)
+		if err != nil {
+			logger.Debugw("relay: bad DataPacketRelay", "err", err)
+			return
+		}
+		roomName, ok := r.roomNameForRelayID(env.RoomId)
+		if !ok {
+			logger.Debugw("relay: DataPacketRelay for unknown room", "roomID", env.RoomId)
+			return
+		}
+		r.applyDataPacketRelay(ctx, roomName, origin, dto)
+
 	default:
 		// other room-state bodies are handled by later phases
 	}
@@ -378,6 +393,33 @@ func (r *RoomManager) applyLayerSubscription(ctx context.Context, roomName livek
 		return
 	}
 	remoteRoom.UpdateLayerSubscription(livekit.TrackID(dto.TrackSID), dto.Qualities)
+}
+
+// applyDataPacketRelay delivers a chat or user DataPacket that origin relayed from its own participants to the
+// local participants of the room. It is not relayed on again. A sender SID that is a local participant, or a
+// RelayIn of another node, is refused, so origin cannot send as someone else.
+func (r *RoomManager) applyDataPacketRelay(ctx context.Context, roomName livekit.RoomName, origin livekit.NodeID, dto relaylink.DataPacketRelayDTO) {
+	room, err := r.GetRoomByName(ctx, roomName)
+	if err != nil {
+		return
+	}
+	defer room.Release()
+
+	if dto.SenderSID != "" {
+		if p := room.GetParticipantByID(livekit.ParticipantID(dto.SenderSID)); p != nil {
+			if !p.IsRemoteRelay() || r.relayOrigin(p.ID()) != origin {
+				logger.Debugw("relay: DataPacket sender is not a RelayIn of origin", "sender", dto.SenderSID, "remoteNodeID", origin)
+				return
+			}
+		}
+	}
+
+	dp := &livekit.DataPacket{}
+	if err := proto.Unmarshal(dto.DataPacketProto, dp); err != nil {
+		logger.Debugw("relay: bad DataPacket payload", "err", err, "remoteNodeID", origin)
+		return
+	}
+	room.DeliverRelayedDataPacket(dto.Kind, dp)
 }
 
 // routeSenderReport applies a sender report to the RelayIn buffer of its channel. A channel that is not published
