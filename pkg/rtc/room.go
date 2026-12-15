@@ -1385,9 +1385,15 @@ func (r *Room) onTrackPublished(participant types.LocalParticipant, track types.
 	}
 }
 
-func (r *Room) onTrackUpdated(p types.LocalParticipant, _ types.MediaTrack) {
+func (r *Room) onTrackUpdated(p types.LocalParticipant, track types.MediaTrack) {
 	// send track updates to everyone, especially if track was updated by admin
 	r.broadcastParticipantState(p, broadcastOptions{})
+	// a local track's mute state is announced to the peer nodes that relay it
+	if track != nil && !p.IsRemoteRelay() {
+		for _, remoteRoom := range r.GetRemoteRooms() {
+			remoteRoom.OnTrackUpdated(track)
+		}
+	}
 	if r.onParticipantChanged != nil {
 		r.onParticipantChanged(p)
 	}

@@ -311,6 +311,19 @@ func (r *RoomManager) onRelayEnvelope(link *relaylink.Link, env *fbs.RelayEnvelo
 		}
 		r.routeSenderReport(origin, env.RoomId, dto)
 
+	case fbs.EnvelopeBodyTrackMuted:
+		dto, err := relaylink.DecodeTrackMuted(env)
+		if err != nil {
+			logger.Debugw("relay: bad TrackMuted", "err", err)
+			return
+		}
+		roomName, ok := r.roomNameForRelayID(env.RoomId)
+		if !ok {
+			logger.Debugw("relay: TrackMuted for unknown room", "roomID", env.RoomId)
+			return
+		}
+		r.applyTrackMuted(ctx, roomName, origin, dto)
+
 	case fbs.EnvelopeBodyDataPacketRelay:
 		dto, err := relaylink.DecodeDataPacketRelay(env)
 		if err != nil {
@@ -394,6 +407,28 @@ func (r *RoomManager) applyLayerSubscription(ctx context.Context, roomName livek
 		return
 	}
 	remoteRoom.UpdateLayerSubscription(livekit.TrackID(dto.TrackSID), dto.Qualities)
+}
+
+// applyTrackMuted applies a mute change of a track that origin published to the RelayIn track of that SID. Only the
+// RelayIn that origin announced is changed. The RelayIn's own track update reaches the local clients and subscribers.
+func (r *RoomManager) applyTrackMuted(ctx context.Context, roomName livekit.RoomName, origin livekit.NodeID, dto relaylink.TrackMutedDTO) {
+	room, err := r.GetRoomByName(ctx, roomName)
+	if err != nil {
+		return
+	}
+	defer room.Release()
+
+	for _, p := range room.GetParticipants() {
+		if !p.IsRemoteRelay() || r.relayOrigin(p.ID()) != origin {
+			continue
+		}
+		for _, track := range p.GetPublishedTracks() {
+			if string(track.ID()) == dto.TrackSID {
+				p.SetTrackMuted(track.ID(), dto.Muted, false)
+				return
+			}
+		}
+	}
 }
 
 // applyDataPacketRelay delivers a chat or user DataPacket that origin relayed from its own participants to the

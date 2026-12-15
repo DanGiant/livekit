@@ -71,6 +71,8 @@ type RemoteRoom struct {
 	layerDemand map[livekit.TrackID]livekit.VideoQuality
 	// srMu serializes sendSenderReports
 	srMu sync.Mutex
+	// mutedSent is the mute state of each relayed track as last announced to the peer with TrackMuted
+	mutedSent map[livekit.TrackID]bool
 
 	onParticipantStateChange func(p types.LocalParticipant, state livekit.ParticipantInfo_State)
 	onClose                  []func()
@@ -87,6 +89,7 @@ func NewRemoteRoom(params RemoteRoomParams) *RemoteRoom {
 		participantRelayings: make(map[livekit.ParticipantID]*participantRelaying),
 		channelTracks:        make(map[uint32]channelRelayTarget),
 		layerDemand:          make(map[livekit.TrackID]livekit.VideoQuality),
+		mutedSent:            make(map[livekit.TrackID]bool),
 		reconcileCh:          make(chan livekit.ParticipantID, 50),
 		closeCh:              make(chan struct{}),
 		doneCh:               make(chan struct{}),
@@ -436,6 +439,7 @@ func (m *RemoteRoom) syncTrackRelays(r *participantRelaying) {
 
 	for _, track := range participant.GetPublishedTracks() {
 		m.relayTrack(r, participant, track)
+		m.syncTrackMuted(track)
 	}
 }
 
@@ -543,7 +547,10 @@ func (m *RemoteRoom) relayTrack(r *participantRelaying, participant types.LocalP
 		}
 		// always forward every spatial layer on the link; tell the publisher this peer wants HIGH
 		// so dynacast keeps encoding them (peer LayerSubscription is not used to gate yet)
-		m.applyLayerDemand(relayedTrack, participant, livekit.VideoQuality_HIGH)
+		m.applyLayerDemand(relayedTrack, participant, layerQualityFor(track.IsMuted()))
+		m.lock.Lock()
+		m.mutedSent[track.ID()] = track.IsMuted()
+		m.lock.Unlock()
 	} else if dt := relayedTrack.DownTrack(); dt != nil {
 		for _, cs := range created {
 			dt.SetLocalTrackSender(cs.layer, cs.sender)
@@ -579,8 +586,9 @@ func (m *RemoteRoom) relayTrack(r *participantRelaying, participant types.LocalP
 	r.logger.Debugw("track relayed over relay link", "trackID", track.ID(), "remoteNodeID", m.remoteNodeID,
 		"channels", len(created), "firstChannelID", created[0].channel.ChannelID)
 
-	// the peer may have missed the keyframe sent before the sender was bound: ask the publisher for one now
-	if track.Kind() == livekit.TrackType_VIDEO {
+	// the peer may have missed the keyframe sent before the sender was bound: ask the publisher for one now.
+	// A muted track sends nothing, so its keyframes are requested when it is unmuted.
+	if track.Kind() == livekit.TrackType_VIDEO && !track.IsMuted() {
 		for _, cs := range created {
 			requestKeyFrame(track, cs.layer)
 		}
@@ -627,8 +635,59 @@ func (m *RemoteRoom) UpdateLayerSubscription(trackID livekit.TrackID, qualities 
 	if relayed == nil {
 		return
 	}
-	// ignore peer maxQuality for gating; always keep every layer on the link
-	m.applyLayerDemand(relayed, participant, livekit.VideoQuality_HIGH)
+	// ignore peer maxQuality for gating; always keep every layer on the link, unless the track is muted
+	m.applyLayerDemand(relayed, participant, layerQualityFor(relayed.MediaTrack().IsMuted()))
+}
+
+// OnTrackUpdated is called when a local track changes. A mute change is announced to the peer, and the layers of the
+// track stop or resume on the link.
+func (m *RemoteRoom) OnTrackUpdated(track types.MediaTrack) {
+	if track == nil {
+		return
+	}
+	m.syncTrackMuted(track)
+}
+
+// syncTrackMuted announces the mute state of a relayed track to the peer with TrackMuted, when it differs from the
+// state last announced. A muted track stops its layers on the link; unmuting resumes them with a keyframe request.
+// A send that fails is retried on the next reconcile tick.
+func (m *RemoteRoom) syncTrackMuted(track types.MediaTrack) {
+	relayed, participant := m.relayedTrackOf(track.ID())
+	if relayed == nil {
+		return
+	}
+
+	muted := track.IsMuted()
+	m.lock.RLock()
+	prev, announced := m.mutedSent[track.ID()]
+	m.lock.RUnlock()
+	if announced && prev == muted {
+		return
+	}
+
+	env := relaylink.EncodeTrackMuted(0, relaylink.TrackMutedDTO{
+		RoomID:   relaylink.RoomID(string(m.room.Name())),
+		TrackSID: string(track.ID()),
+		Muted:    muted,
+	})
+	if err := m.roomManager.SendRelayEnvelope(m.remoteNodeID, env); err != nil {
+		m.logger.Debugw("send track muted failed, will retry", "err", err, "trackID", track.ID(),
+			"remoteNodeID", m.remoteNodeID)
+		return
+	}
+
+	m.lock.Lock()
+	m.mutedSent[track.ID()] = muted
+	m.lock.Unlock()
+	m.applyLayerDemand(relayed, participant, layerQualityFor(muted))
+}
+
+// layerQualityFor is the quality the link asks the publisher to keep: none while the track is muted.
+func layerQualityFor(muted bool) livekit.VideoQuality {
+	if muted {
+		return livekit.VideoQuality_OFF
+	}
+	return livekit.VideoQuality_HIGH
 }
 
 // maxQualityOf returns the highest quality in qualities, OFF when there is none.
@@ -789,6 +848,7 @@ func (m *RemoteRoom) closeTrackRelays(r *participantRelaying) {
 	}
 	for trackID := range tracks {
 		delete(m.layerDemand, trackID)
+		delete(m.mutedSent, trackID)
 	}
 	m.lock.Unlock()
 

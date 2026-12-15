@@ -498,3 +498,96 @@ func TestRelayLinkSenderReport_AppliesOnRelayIn(t *testing.T) {
 	}, 10*time.Second, 20*time.Millisecond)
 	require.Equal(t, uint32(rtpTime), relayed.SenderReportData(0).RtpTimestamp)
 }
+
+// Node A announces a track, then mutes and unmutes it with TrackMuted. Node B updates the RelayIn track and
+// notifies its local participant. A TrackMuted from a node that is not the origin of the track is ignored.
+func TestRelayLinkTrackMuted_AppliesOnRelayIn(t *testing.T) {
+	a := newRelayTestNode(t, "alice")
+	b := newRelayTestNode(t, "bob")
+	c := newRelayTestNode(t, "carol")
+	connectRelayTestNodes(t, a, b)
+	connectRelayTestNodes(t, b, c)
+
+	roomID := relaylink.RoomID(string(relayIntegrationRoomName))
+	channel := relaylink.TrackChannelDTO{
+		ChannelID:   a.rm.NextRelayChannelID(),
+		MediaConn:   0,
+		SSRC:        4321,
+		MimeType:    webrtc.MimeTypeOpus,
+		PayloadType: 111,
+		ClockRate:   48000,
+		Channels:    2,
+	}
+	track := &livekit.TrackInfo{
+		Sid:      "TR_mic",
+		Name:     "mic",
+		Type:     livekit.TrackType_AUDIO,
+		Source:   livekit.TrackSource_MICROPHONE,
+		MimeType: webrtc.MimeTypeOpus,
+	}
+	publish := relaylink.EncodeTrackPublish(0, relaylink.TrackPublishDTO{
+		RoomID:         roomID,
+		ParticipantSID: a.local.ID(),
+		Track:          track,
+		Channels:       []relaylink.TrackChannelDTO{channel},
+	})
+	require.NoError(t, a.rm.SendRelayEnvelope(b.node.NodeID(), publish))
+
+	var relayIn types.LocalParticipant
+	var relayed types.MediaTrack
+	require.Eventually(t, func() bool {
+		relayIn = b.room.GetParticipantByID(a.local.ID())
+		if relayIn == nil || len(relayIn.GetPublishedTracks()) != 1 {
+			return false
+		}
+		relayed = relayIn.GetPublishedTracks()[0]
+		return true
+	}, 10*time.Second, 20*time.Millisecond)
+	require.False(t, relayed.IsMuted())
+
+	updatesBefore := b.local.SendParticipantUpdateCallCount()
+
+	mute := relaylink.EncodeTrackMuted(0, relaylink.TrackMutedDTO{
+		RoomID:   roomID,
+		TrackSID: "TR_mic",
+		Muted:    true,
+	})
+	require.NoError(t, a.rm.SendRelayEnvelope(b.node.NodeID(), mute))
+	require.Eventually(t, func() bool { return relayed.IsMuted() }, 10*time.Second, 20*time.Millisecond)
+
+	require.Eventually(t, func() bool {
+		return b.local.SendParticipantUpdateCallCount() > updatesBefore
+	}, 10*time.Second, 20*time.Millisecond)
+	infos := b.local.SendParticipantUpdateArgsForCall(b.local.SendParticipantUpdateCallCount() - 1)
+	require.NotEmpty(t, infos)
+	found := false
+	for _, info := range infos {
+		if info.Sid != string(a.local.ID()) {
+			continue
+		}
+		for _, ti := range info.Tracks {
+			if ti.Sid == "TR_mic" {
+				require.True(t, ti.Muted)
+				found = true
+			}
+		}
+	}
+	require.True(t, found, "bob should see alice's track as muted")
+
+	unmute := relaylink.EncodeTrackMuted(0, relaylink.TrackMutedDTO{
+		RoomID:   roomID,
+		TrackSID: "TR_mic",
+		Muted:    false,
+	})
+	require.NoError(t, a.rm.SendRelayEnvelope(b.node.NodeID(), unmute))
+	require.Eventually(t, func() bool { return !relayed.IsMuted() }, 10*time.Second, 20*time.Millisecond)
+
+	// carol is not the origin of alice's track: its TrackMuted must not change bob's RelayIn
+	spoofed := relaylink.EncodeTrackMuted(0, relaylink.TrackMutedDTO{
+		RoomID:   roomID,
+		TrackSID: "TR_mic",
+		Muted:    true,
+	})
+	require.NoError(t, c.rm.SendRelayEnvelope(b.node.NodeID(), spoofed))
+	require.Never(t, func() bool { return relayed.IsMuted() }, 500*time.Millisecond, 20*time.Millisecond)
+}
