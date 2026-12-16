@@ -652,6 +652,42 @@ func (m *RemoteRoom) OnTrackUpdated(track types.MediaTrack) {
 	m.syncTrackMuted(track)
 }
 
+// OnSubscriptionPermission announces a local publisher's SubscriptionPermission to the peer when that publisher is
+// actively relayed. The peer applies it on the RelayIn so its local subscribers are gated the same way.
+func (m *RemoteRoom) OnSubscriptionPermission(p types.LocalParticipant, permission *livekit.SubscriptionPermission) {
+	if p == nil || p.IsRemoteRelay() || permission == nil {
+		return
+	}
+
+	m.lock.RLock()
+	r := m.participantRelayings[p.ID()]
+	m.lock.RUnlock()
+	if r == nil {
+		return
+	}
+	r.lock.RLock()
+	active := r.state == RelayingStatus_ACTIVE && r.desired && r.relayed
+	r.lock.RUnlock()
+	if !active {
+		return
+	}
+
+	env, err := relaylink.EncodeSubscriptionPermissionUpdate(0, relaylink.SubscriptionPermissionUpdateDTO{
+		RoomID:       relaylink.RoomID(string(m.room.Name())),
+		PublisherSID: p.ID(),
+		Permission:   permission,
+	})
+	if err != nil {
+		m.logger.Debugw("encode subscription permission failed", "err", err, "participantID", p.ID(),
+			"remoteNodeID", m.remoteNodeID)
+		return
+	}
+	if err := m.roomManager.SendRelayEnvelope(m.remoteNodeID, env); err != nil {
+		m.logger.Debugw("send subscription permission failed", "err", err, "participantID", p.ID(),
+			"remoteNodeID", m.remoteNodeID)
+	}
+}
+
 // OnParticipantUpdated announces a local participant's name, metadata, attributes or permission change to the peer
 // with ParticipantUpdate, when that participant is actively relayed. A send that fails is not retried until the next
 // change; join already established the peer's RelayIn.

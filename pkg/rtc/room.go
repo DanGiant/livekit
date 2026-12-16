@@ -948,6 +948,12 @@ func (r *Room) UpdateSubscriptionPermission(participant types.LocalParticipant, 
 	for _, track := range participant.GetPublishedTracks() {
 		r.trackManager.NotifyTrackChanged(track.ID())
 	}
+	// a local publisher's subscription permission is announced to the peer nodes that relay that publisher
+	if !participant.IsRemoteRelay() {
+		for _, remoteRoom := range r.GetRemoteRooms() {
+			remoteRoom.OnSubscriptionPermission(participant, subscriptionPermission)
+		}
+	}
 	return nil
 }
 

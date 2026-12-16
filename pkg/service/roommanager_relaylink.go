@@ -262,6 +262,19 @@ func (r *RoomManager) onRelayEnvelope(link *relaylink.Link, env *fbs.RelayEnvelo
 			logger.Warnw("relay: end RelayIn participant failed", err, "room", roomName)
 		}
 
+	case fbs.EnvelopeBodySubscriptionPermissionUpdate:
+		dto, err := relaylink.DecodeSubscriptionPermissionUpdate(env)
+		if err != nil {
+			logger.Debugw("relay: bad SubscriptionPermissionUpdate", "err", err)
+			return
+		}
+		roomName, ok := r.roomNameForRelayID(env.RoomId)
+		if !ok {
+			logger.Debugw("relay: SubscriptionPermissionUpdate for unknown room", "roomID", env.RoomId)
+			return
+		}
+		r.applySubscriptionPermissionUpdate(ctx, roomName, origin, dto)
+
 	case fbs.EnvelopeBodyRoomUpdate:
 		dto, err := relaylink.DecodeRoomUpdate(env)
 		if err != nil {
@@ -433,6 +446,30 @@ func (r *RoomManager) applyLayerSubscription(ctx context.Context, roomName livek
 		return
 	}
 	remoteRoom.UpdateLayerSubscription(livekit.TrackID(dto.TrackSID), dto.Qualities)
+}
+
+// applySubscriptionPermissionUpdate applies a publisher's SubscriptionPermission that origin announced to the RelayIn
+// of that publisher. Local subscribers of the RelayIn's tracks are re-evaluated; the change is not relayed on again.
+func (r *RoomManager) applySubscriptionPermissionUpdate(
+	ctx context.Context,
+	roomName livekit.RoomName,
+	origin livekit.NodeID,
+	dto relaylink.SubscriptionPermissionUpdateDTO,
+) {
+	room, err := r.GetRoomByName(ctx, roomName)
+	if err != nil {
+		return
+	}
+	defer room.Release()
+
+	p := room.GetParticipantByID(dto.PublisherSID)
+	if p == nil || !p.IsRemoteRelay() || r.relayOrigin(p.ID()) != origin {
+		return
+	}
+	if err := room.UpdateSubscriptionPermission(p, dto.Permission); err != nil {
+		logger.Debugw("relay: apply SubscriptionPermissionUpdate failed", "err", err,
+			"publisher", dto.PublisherSID, "remoteNodeID", origin)
+	}
 }
 
 // applyRoomUpdate applies metadata and ActiveRecording that a peer announced. Local clients are notified; the change
