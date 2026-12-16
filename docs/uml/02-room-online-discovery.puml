@@ -1,5 +1,5 @@
 @startuml 02-room-online-discovery
-title 2. 同名 Room 发现（Server A 新建 room，Server B 上已有同名 room）
+title 2. 同名 Room 发现 + 建立 TCP RelayLink（A 新建，B 已有同名 room）
 
 skinparam sequenceMessageAlign center
 skinparam responseMessageBelowArrow true
@@ -11,10 +11,11 @@ participant "CloudRelayService A\n(环回)" as SA
 participant "CloudRelayService B" as SB
 participant "RoomManager B" as RB
 participant "Room B" as RoomB
+participant "RelayLink\nA ↔ B" as Link
 
 RA -> RA : getOrCreateRoom(name)\n本地 Room 创建完成
 RA -> CA : RoomOnline(roomName, isServerNode=true)
-CA -> N : MULTI RoomOnlineRequest\n{roomName, nodeId=A, isServerNode=true}
+CA -> N : MULTI RoomOnlineRequest\n{roomName, nodeId=A, isServerNode=true, relay_addr=A}
 
 par 每个订阅了 room.* 的节点都会收到
   N -> SA : RoomOnlineRequest
@@ -28,17 +29,18 @@ else
     SB --> N : error，A 不把 B 计入节点列表
   else B 上已有同名 room
     RB --> SB : Room
-    SB -> RB : AddRemoteNodeToRoom(room, nodeA)\n仅 isServerNode=true 时
+    SB -> RB : AddRemoteNodeToRoom(room, nodeA, relay_addr A)\n仅 isServerNode=true 时
     RB -> RoomB : NewRemoteRoom(nodeA)\nAddRemoteRoom
     loop B 上非 recorder、非 dependent，且状态为 JOINED 或 ACTIVE 的本地 participant
       RB -> RoomB : remoteRoom.AddParticipant(participantID)
     end
+    RB -> RB : ensureRelayLinkAsync(nodeA, relay_addr A)
     note right of RoomB
       这里只是把 participant 放进 reconcile 队列。
-      真正的信令连接在图 3。
+      真正的 ParticipantJoin 在图 3，且依赖 RelayLink READY。
       方向是 B 的本地 participant 中继到 A。
     end note
-    SB --> N : RoomOnlineResponse\n{roomName, nodeId=B}
+    SB --> N : RoomOnlineResponse\n{roomName, nodeId=B, relay_addr=B}
   end
 end
 
@@ -50,12 +52,31 @@ loop 每个远端 node
   loop A 上符合条件的本地 participant
     RA -> RA : remoteRoom.AddParticipant(participantID)
   end
+  RA -> RA : ensureRelayLinkAsync(node, relay_addr)
 end
 
+== TCP FlatBuffer 握手（NATS 之外） ==
+
+note over RA, Link
+  nodeID 字典序较小的一方主动 Dial；
+  较大方只 Accept。已有 READY 链路则复用
+  （多 room 共用一组控制 + 媒体 TCP）。
+end note
+
+RA -> Link : EnsureLink(nodeB, addr B)\n或等待对端拨入
+Link -> Link : TCP 控制连接 + K 条媒体连接
+Link -> Link : FlatBuffer LinkHello / LinkHelloAck
+RA -> Link : onRelayLinkReady → sendRoomSnapshots
+RB -> Link : onRelayLinkReady → sendRoomSnapshots
+Link -> RB : RoomSnapshot（A 本地 participant）
+Link -> RA : RoomSnapshot（B 本地 participant）
+RB -> RB : applyRoomSnapshot → upsert RelayIn
+RA -> RA : applyRoomSnapshot → upsert RelayIn
+
 note over RA, RoomB
-  双向中继由此建立，两条路径互不调用：
+  双向中继队列由此建立：
   B→A：B 处理 RoomOnline 时 AddRemoteNodeToRoom
-  A→B：A 收齐 RoomOnlineResponse 后为每个远端 node 建 RemoteRoom
+  A→B：A 收齐 RoomOnlineResponse 后为每个远端建 RemoteRoom
   之后某侧 participant 变为 ACTIVE，
   Room.OnParticipantStateChange 会再对已有 RemoteRoom 调用 AddParticipant。
   状态变为 DISCONNECTED 时调用 RemoveParticipant。

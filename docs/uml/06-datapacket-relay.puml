@@ -1,0 +1,49 @@
+@startuml 06-datapacket-relay
+title 6. DataPacket 中继：文字聊天、DataStream、RPC（TCP FlatBuffer）
+
+skinparam sequenceMessageAlign center
+skinparam responseMessageBelowArrow true
+
+participant "Participant P\nServer A" as P
+participant "Room A" as RoomA
+participant "RemoteRoom\nA → B" as RR
+participant "RelayLink TCP\n控制连接" as TCP
+participant "Room B" as RoomB
+participant "Participant Q\nServer B" as Q
+
+== 本机产生，先本地广播再跨节点 ==
+
+P -> RoomA : DataChannel DataPacket\nChatMessage / User / Stream* / RPC / SipDtmf / …
+RoomA -> RoomA : onDataPacket
+RoomA -> RoomA : BroadcastDataPacketForRoom\n仅 GetLocalParticipants()\n不含 RelayIn
+alt 不可中继（如 Metrics）或 Transcription 且源非 agent
+  RoomA -> RoomA : 不外发
+else 有远端可能目标（广播或 destination 命中 B）
+  RoomA -> RoomA : proto.Marshal(DataPacket)\n组 DataPacketRelayDTO
+  RoomA -> RR : SendDataPacket(dto)
+  RR -> TCP : RelayEnvelope DataPacketRelay\n{kind, sender, destinations, nonce, value_type, proto}
+end
+
+== 对端只落地，不再外发 ==
+
+TCP -> RoomB : onRelayEnvelope → DeliverRelayedDataPacket
+RoomB -> RoomB : Unmarshal DataPacket
+RoomB -> Q : BroadcastDataPacketForRoom\n本机 DataChannel 下发
+note over RoomB
+  DeliverRelayedDataPacket **不**调用
+  relayDataPacketToRemoteRooms，
+  因此不会环回 A，也不会洪泛第三节点。
+  v1：每条边只传「本机真实 participant 产生」的包。
+end note
+
+== 定向与保序 ==
+
+note over P, Q
+  RPC 必须带 destination；无目标则不跨节点。
+  仅本机 identity 的定向包不外发。
+  Chat / Stream Header·Chunk·Trailer / RPC 走控制连接，
+  Manager.Send 保序；可靠/不可靠 kind 映射到本机 DataChannel。
+  UserPacket.nonce 供对端去重。
+end note
+
+@enduml

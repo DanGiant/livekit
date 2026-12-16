@@ -346,6 +346,8 @@ root_type RelayEnvelope;
 
 ## 时序
 
+详细分步时序（含 PlantUML）：[cascading-nats-relay-sequence.md](cascading-nats-relay-sequence.md) 与 [docs/uml/](uml/)。要点：**NATS 仅发现 / 交换 `relay_addr`；中继仅为 TCP + FlatBuffer**（含 DataPacket）。
+
 ```mermaid
 sequenceDiagram
     autonumber

@@ -1,5 +1,5 @@
 @startuml 01-service-startup
-title 1. 启动：接入 nats-server，注册 CloudRelayService
+title 1. 启动：NATS 发现订阅 + TCP RelayLink 监听
 
 skinparam sequenceMessageAlign center
 skinparam responseMessageBelowArrow true
@@ -8,31 +8,36 @@ participant "LivekitServer" as S
 participant "RTCRelayService" as R
 participant "nats-server" as N
 participant "CloudRelaySignalServer" as C
+participant "relaylink.Manager" as L
 participant "RoomManager" as M
 
 S -> R : NewRTCRelayService(rtc_relay)
 
 alt rtc_relay.enabled == false
   R --> S : 返回 nil，不启用级联
-else NATS 已配置
+else 已启用但 TCP 未配置
+  R --> S : error：启用级联必须配置 TCP
+else NATS + TCP 已配置
   R -> N : nats.Connect(address)\nAllowReconnect=true, MaxReconnect=-1, ReconnectWait=15s
   N --> R : Conn
   R -> R : psrpc.NewNatsMessageBus(conn)
 
-  R -> C : NewDefaultCloudRelaySignalServer\nroomName = "room.*"
-  C -> N : RegisterAllRoomTopics("room.*")\n订阅 RoomOnline / RoomOffline\npsrpc MULTI，topic 为字面量 room.*
+  R -> C : NewDefaultCloudRelaySignalServer\nroomName = "room.*", relay_addr = TCP.Advertise
+  C -> N : RegisterAllRoomTopics("room.*")\n订阅 RoomOnline / RoomOffline / NodeOffline\npsrpc MULTI，topic 为字面量 room.*
   note right of C
     启动时注册一次通配 topic，
     不按 room 逐个订阅。
-    room 名放在请求体里，不放在 topic 里。
+    room 名与 relay_addr 放在请求体里。
+    **不**注册 RoomSignalRelay 节点 topic
+    （PeerConnection 信令路径已删除）。
   end note
 
-  R -> R : NewTypedCloudRelayServiceClient(nodeID)
-  R -> R : NewCloudRelayServiceSignalClient
+  R -> L : NewManager(LocalNodeID, TCP config,\nOnEnvelope / OnReady / OnClosed)
+  R -> R : NewTypedCloudRelayServiceClient\nNewCloudRelayServiceSignalClient（带 relay_addr）
 
-  S -> C : signalServer.Start()
-  C -> N : RegisterAllNodeTopics(nodeID)\n订阅 RoomSignalRelay\nserver stream，single_server
-  S -> M : roomManager.relaySignalClient = signalClient
+  S -> R : Start()
+  R -> L : Start() 监听 TCP advertise（可选 TLS）
+  S -> M : relaySignalClient = signalClient\nrelayLinkManager = Manager
 end
 
 @enduml
