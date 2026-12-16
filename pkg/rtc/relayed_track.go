@@ -1,9 +1,7 @@
 package rtc
 
 import (
-	"github.com/livekit/livekit-server/pkg/rtc/relay"
 	"sync"
-	"time"
 
 	sutils "github.com/livekit/livekit-server/pkg/utils"
 	"github.com/livekit/protocol/livekit"
@@ -16,21 +14,14 @@ import (
 	"github.com/livekit/livekit-server/pkg/sfu"
 )
 
-const (
-	relayDebounceInterval = 100 * time.Millisecond
-)
-
 type RelayedTrackParams struct {
 	PublisherID       livekit.ParticipantID
 	PublisherIdentity livekit.ParticipantIdentity
 	PublisherVersion  uint32
 	DestNodeID        livekit.NodeID
-	RelayParticipant  *relay.RelayParticipant // nil for a RelayLink relay, which uses Logger
 	Logger            logger.Logger
 	MediaTrack        types.MediaTrack
 	DownTrack         *sfu.RelayDownTrack
-	LocalTracks       []*relay.LocalTrack
-	LocalPublication  *relay.LocalTrackPublication
 	IsSimulcast       bool
 	RelayedQualities  []types.SubscribedCodecQuality
 	//AdaptiveStream    bool
@@ -59,7 +50,7 @@ type RelayedTrack struct {
 func NewRelayedTrack(params RelayedTrackParams) *RelayedTrack {
 	l := params.Logger
 	if l == nil {
-		l = params.RelayParticipant.GetLogger()
+		l = logger.GetLogger()
 	}
 	s := &RelayedTrack{
 		params: params,
@@ -168,10 +159,6 @@ func (t *RelayedTrack) PublisherVersion() uint32 {
 
 func (t *RelayedTrack) DestNodeID() livekit.NodeID {
 	return t.params.DestNodeID
-}
-
-func (t *RelayedTrack) RelayParticipant() *relay.RelayParticipant {
-	return t.params.RelayParticipant
 }
 
 func (t *RelayedTrack) DownTrack() *sfu.RelayDownTrack {
@@ -287,10 +274,6 @@ func (t *RelayedTrack) MediaTrack() types.MediaTrack {
 
 func (t *RelayedTrack) RTPSender() *webrtc.RTPSender {
 	return t.sender.Load()
-}
-
-func (t *RelayedTrack) GetLocalPublication() *relay.LocalTrackPublication {
-	return t.params.LocalPublication
 }
 
 func (t *RelayedTrack) SetRTPSender(sender *webrtc.RTPSender) {

@@ -18,7 +18,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/livekit/livekit-server/pkg/rtc/relay"
 	"sort"
 	"strings"
 	"sync"
@@ -1054,14 +1053,6 @@ func (t *MediaTrackReceiver) GetTrackStats() *livekit.RTPStats {
 	}
 
 	return rtpstats.AggregateRTPStats(stats)
-}
-
-// AddRelay add node to current mediaTrack to relay
-func (t *MediaTrackReceiver) AddRelay(rp *relay.RelayParticipant) (types.RelayedTrack, error) {
-	// may return errAlreadyRelayed
-	return t.addRelay(rp.DestNodeID(), rp.GetLogger(), func(wr *WrappedReceiver) (types.RelayedTrack, error) {
-		return t.MediaTrackRelays.AddRelay(rp, wr)
-	})
 }
 
 // AddLinkRelay relays the track to destNodeID over a RelayLink. RTP is written to senders (MediaRtp

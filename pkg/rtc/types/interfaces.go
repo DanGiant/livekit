@@ -16,7 +16,6 @@ package types
 
 import (
 	"fmt"
-	"github.com/livekit/livekit-server/pkg/rtc/relay"
 	"time"
 
 	"github.com/pion/rtcp"
@@ -407,10 +406,6 @@ type LocalParticipant interface {
 
 	GetConnectionQuality() *livekit.ConnectionQualityInfo
 
-	// relay participant between nodes
-	AddRelayParticipantToNode(nodeID livekit.NodeID, relayParticipant *relay.RelayParticipant) error
-	RemoveRelayParticipantFromNode(nodeID livekit.NodeID) (*relay.RelayParticipant, error)
-
 	// server sent messages
 	SendJoinResponse(joinResponse *livekit.JoinResponse) error
 	SendParticipantUpdate(participants []*livekit.ParticipantInfo) error
@@ -537,7 +532,6 @@ type MediaTrack interface {
 	OnTrackSubscribed()
 
 	// relays
-	AddRelay(relayParticipant *relay.RelayParticipant) (RelayedTrack, error)
 	// AddLinkRelay relays the track to destNodeID over a RelayLink, writing RTP to senders (indexed by spatial layer for simulcast)
 	AddLinkRelay(destNodeID livekit.NodeID, senders []sfu.LocalTrackSender, rLogger logger.Logger) (RelayedTrack, error)
 	RemoveRelay(destNodeID livekit.NodeID, isExpectedToResume bool)
@@ -617,7 +611,6 @@ type RelayedTrack interface {
 	DownTrack() *sfu.RelayDownTrack
 	MediaTrack() MediaTrack
 	RTPSender() *webrtc.RTPSender
-	GetLocalPublication() *relay.LocalTrackPublication
 	IsSimulcast() bool
 	GetRelayedQualities() []SubscribedCodecQuality
 	//IsMuted() bool

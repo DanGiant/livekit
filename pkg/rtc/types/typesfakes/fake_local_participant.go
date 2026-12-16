@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/livekit/livekit-server/pkg/routing"
-	"github.com/livekit/livekit-server/pkg/rtc/relay"
 	"github.com/livekit/livekit-server/pkg/rtc/relaylink"
 	"github.com/livekit/livekit-server/pkg/rtc/types"
 	"github.com/livekit/livekit-server/pkg/sfu"
@@ -26,18 +25,6 @@ type FakeLocalParticipant struct {
 	addICECandidateArgsForCall []struct {
 		arg1 webrtc.ICECandidateInit
 		arg2 livekit.SignalTarget
-	}
-	AddRelayParticipantToNodeStub        func(livekit.NodeID, *relay.RelayParticipant) error
-	addRelayParticipantToNodeMutex       sync.RWMutex
-	addRelayParticipantToNodeArgsForCall []struct {
-		arg1 livekit.NodeID
-		arg2 *relay.RelayParticipant
-	}
-	addRelayParticipantToNodeReturns struct {
-		result1 error
-	}
-	addRelayParticipantToNodeReturnsOnCall map[int]struct {
-		result1 error
 	}
 	AddRelayTrackStub        func(*livekit.TrackInfo, []relaylink.TrackChannelDTO) (types.MediaTrack, error)
 	addRelayTrackMutex       sync.RWMutex
@@ -821,19 +808,6 @@ type FakeLocalParticipant struct {
 		arg2 bool
 		arg3 bool
 	}
-	RemoveRelayParticipantFromNodeStub        func(livekit.NodeID) (*relay.RelayParticipant, error)
-	removeRelayParticipantFromNodeMutex       sync.RWMutex
-	removeRelayParticipantFromNodeArgsForCall []struct {
-		arg1 livekit.NodeID
-	}
-	removeRelayParticipantFromNodeReturns struct {
-		result1 *relay.RelayParticipant
-		result2 error
-	}
-	removeRelayParticipantFromNodeReturnsOnCall map[int]struct {
-		result1 *relay.RelayParticipant
-		result2 error
-	}
 	RemoveTrackLocalStub        func(*webrtc.RTPSender) error
 	removeTrackLocalMutex       sync.RWMutex
 	removeTrackLocalArgsForCall []struct {
@@ -1292,68 +1266,6 @@ func (fake *FakeLocalParticipant) AddICECandidateArgsForCall(i int) (webrtc.ICEC
 	defer fake.addICECandidateMutex.RUnlock()
 	argsForCall := fake.addICECandidateArgsForCall[i]
 	return argsForCall.arg1, argsForCall.arg2
-}
-
-func (fake *FakeLocalParticipant) AddRelayParticipantToNode(arg1 livekit.NodeID, arg2 *relay.RelayParticipant) error {
-	fake.addRelayParticipantToNodeMutex.Lock()
-	ret, specificReturn := fake.addRelayParticipantToNodeReturnsOnCall[len(fake.addRelayParticipantToNodeArgsForCall)]
-	fake.addRelayParticipantToNodeArgsForCall = append(fake.addRelayParticipantToNodeArgsForCall, struct {
-		arg1 livekit.NodeID
-		arg2 *relay.RelayParticipant
-	}{arg1, arg2})
-	stub := fake.AddRelayParticipantToNodeStub
-	fakeReturns := fake.addRelayParticipantToNodeReturns
-	fake.recordInvocation("AddRelayParticipantToNode", []interface{}{arg1, arg2})
-	fake.addRelayParticipantToNodeMutex.Unlock()
-	if stub != nil {
-		return stub(arg1, arg2)
-	}
-	if specificReturn {
-		return ret.result1
-	}
-	return fakeReturns.result1
-}
-
-func (fake *FakeLocalParticipant) AddRelayParticipantToNodeCallCount() int {
-	fake.addRelayParticipantToNodeMutex.RLock()
-	defer fake.addRelayParticipantToNodeMutex.RUnlock()
-	return len(fake.addRelayParticipantToNodeArgsForCall)
-}
-
-func (fake *FakeLocalParticipant) AddRelayParticipantToNodeCalls(stub func(livekit.NodeID, *relay.RelayParticipant) error) {
-	fake.addRelayParticipantToNodeMutex.Lock()
-	defer fake.addRelayParticipantToNodeMutex.Unlock()
-	fake.AddRelayParticipantToNodeStub = stub
-}
-
-func (fake *FakeLocalParticipant) AddRelayParticipantToNodeArgsForCall(i int) (livekit.NodeID, *relay.RelayParticipant) {
-	fake.addRelayParticipantToNodeMutex.RLock()
-	defer fake.addRelayParticipantToNodeMutex.RUnlock()
-	argsForCall := fake.addRelayParticipantToNodeArgsForCall[i]
-	return argsForCall.arg1, argsForCall.arg2
-}
-
-func (fake *FakeLocalParticipant) AddRelayParticipantToNodeReturns(result1 error) {
-	fake.addRelayParticipantToNodeMutex.Lock()
-	defer fake.addRelayParticipantToNodeMutex.Unlock()
-	fake.AddRelayParticipantToNodeStub = nil
-	fake.addRelayParticipantToNodeReturns = struct {
-		result1 error
-	}{result1}
-}
-
-func (fake *FakeLocalParticipant) AddRelayParticipantToNodeReturnsOnCall(i int, result1 error) {
-	fake.addRelayParticipantToNodeMutex.Lock()
-	defer fake.addRelayParticipantToNodeMutex.Unlock()
-	fake.AddRelayParticipantToNodeStub = nil
-	if fake.addRelayParticipantToNodeReturnsOnCall == nil {
-		fake.addRelayParticipantToNodeReturnsOnCall = make(map[int]struct {
-			result1 error
-		})
-	}
-	fake.addRelayParticipantToNodeReturnsOnCall[i] = struct {
-		result1 error
-	}{result1}
 }
 
 func (fake *FakeLocalParticipant) AddRelayTrack(arg1 *livekit.TrackInfo, arg2 []relaylink.TrackChannelDTO) (types.MediaTrack, error) {
@@ -5536,70 +5448,6 @@ func (fake *FakeLocalParticipant) RemovePublishedTrackArgsForCall(i int) (types.
 	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
 }
 
-func (fake *FakeLocalParticipant) RemoveRelayParticipantFromNode(arg1 livekit.NodeID) (*relay.RelayParticipant, error) {
-	fake.removeRelayParticipantFromNodeMutex.Lock()
-	ret, specificReturn := fake.removeRelayParticipantFromNodeReturnsOnCall[len(fake.removeRelayParticipantFromNodeArgsForCall)]
-	fake.removeRelayParticipantFromNodeArgsForCall = append(fake.removeRelayParticipantFromNodeArgsForCall, struct {
-		arg1 livekit.NodeID
-	}{arg1})
-	stub := fake.RemoveRelayParticipantFromNodeStub
-	fakeReturns := fake.removeRelayParticipantFromNodeReturns
-	fake.recordInvocation("RemoveRelayParticipantFromNode", []interface{}{arg1})
-	fake.removeRelayParticipantFromNodeMutex.Unlock()
-	if stub != nil {
-		return stub(arg1)
-	}
-	if specificReturn {
-		return ret.result1, ret.result2
-	}
-	return fakeReturns.result1, fakeReturns.result2
-}
-
-func (fake *FakeLocalParticipant) RemoveRelayParticipantFromNodeCallCount() int {
-	fake.removeRelayParticipantFromNodeMutex.RLock()
-	defer fake.removeRelayParticipantFromNodeMutex.RUnlock()
-	return len(fake.removeRelayParticipantFromNodeArgsForCall)
-}
-
-func (fake *FakeLocalParticipant) RemoveRelayParticipantFromNodeCalls(stub func(livekit.NodeID) (*relay.RelayParticipant, error)) {
-	fake.removeRelayParticipantFromNodeMutex.Lock()
-	defer fake.removeRelayParticipantFromNodeMutex.Unlock()
-	fake.RemoveRelayParticipantFromNodeStub = stub
-}
-
-func (fake *FakeLocalParticipant) RemoveRelayParticipantFromNodeArgsForCall(i int) livekit.NodeID {
-	fake.removeRelayParticipantFromNodeMutex.RLock()
-	defer fake.removeRelayParticipantFromNodeMutex.RUnlock()
-	argsForCall := fake.removeRelayParticipantFromNodeArgsForCall[i]
-	return argsForCall.arg1
-}
-
-func (fake *FakeLocalParticipant) RemoveRelayParticipantFromNodeReturns(result1 *relay.RelayParticipant, result2 error) {
-	fake.removeRelayParticipantFromNodeMutex.Lock()
-	defer fake.removeRelayParticipantFromNodeMutex.Unlock()
-	fake.RemoveRelayParticipantFromNodeStub = nil
-	fake.removeRelayParticipantFromNodeReturns = struct {
-		result1 *relay.RelayParticipant
-		result2 error
-	}{result1, result2}
-}
-
-func (fake *FakeLocalParticipant) RemoveRelayParticipantFromNodeReturnsOnCall(i int, result1 *relay.RelayParticipant, result2 error) {
-	fake.removeRelayParticipantFromNodeMutex.Lock()
-	defer fake.removeRelayParticipantFromNodeMutex.Unlock()
-	fake.RemoveRelayParticipantFromNodeStub = nil
-	if fake.removeRelayParticipantFromNodeReturnsOnCall == nil {
-		fake.removeRelayParticipantFromNodeReturnsOnCall = make(map[int]struct {
-			result1 *relay.RelayParticipant
-			result2 error
-		})
-	}
-	fake.removeRelayParticipantFromNodeReturnsOnCall[i] = struct {
-		result1 *relay.RelayParticipant
-		result2 error
-	}{result1, result2}
-}
-
 func (fake *FakeLocalParticipant) RemoveTrackLocal(arg1 *webrtc.RTPSender) error {
 	fake.removeTrackLocalMutex.Lock()
 	ret, specificReturn := fake.removeTrackLocalReturnsOnCall[len(fake.removeTrackLocalArgsForCall)]
@@ -7944,8 +7792,6 @@ func (fake *FakeLocalParticipant) Invocations() map[string][][]interface{} {
 	defer fake.invocationsMutex.RUnlock()
 	fake.addICECandidateMutex.RLock()
 	defer fake.addICECandidateMutex.RUnlock()
-	fake.addRelayParticipantToNodeMutex.RLock()
-	defer fake.addRelayParticipantToNodeMutex.RUnlock()
 	fake.addRelayTrackMutex.RLock()
 	defer fake.addRelayTrackMutex.RUnlock()
 	fake.addTrackMutex.RLock()
@@ -8116,8 +7962,6 @@ func (fake *FakeLocalParticipant) Invocations() map[string][][]interface{} {
 	defer fake.protocolVersionMutex.RUnlock()
 	fake.removePublishedTrackMutex.RLock()
 	defer fake.removePublishedTrackMutex.RUnlock()
-	fake.removeRelayParticipantFromNodeMutex.RLock()
-	defer fake.removeRelayParticipantFromNodeMutex.RUnlock()
 	fake.removeTrackLocalMutex.RLock()
 	defer fake.removeTrackLocalMutex.RUnlock()
 	fake.sendConnectionQualityUpdateMutex.RLock()

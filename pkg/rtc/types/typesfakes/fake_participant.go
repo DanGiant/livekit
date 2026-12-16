@@ -179,6 +179,16 @@ type FakeParticipant struct {
 	isRecorderReturnsOnCall map[int]struct {
 		result1 bool
 	}
+	IsRemoteRelayStub        func() bool
+	isRemoteRelayMutex       sync.RWMutex
+	isRemoteRelayArgsForCall []struct {
+	}
+	isRemoteRelayReturns struct {
+		result1 bool
+	}
+	isRemoteRelayReturnsOnCall map[int]struct {
+		result1 bool
+	}
 	KindStub        func() livekit.ParticipantInfo_Kind
 	kindMutex       sync.RWMutex
 	kindArgsForCall []struct {
@@ -188,6 +198,16 @@ type FakeParticipant struct {
 	}
 	kindReturnsOnCall map[int]struct {
 		result1 livekit.ParticipantInfo_Kind
+	}
+	NameStub        func() livekit.ParticipantName
+	nameMutex       sync.RWMutex
+	nameArgsForCall []struct {
+	}
+	nameReturns struct {
+		result1 livekit.ParticipantName
+	}
+	nameReturnsOnCall map[int]struct {
+		result1 livekit.ParticipantName
 	}
 	OnMetricsStub        func(func(types.Participant, *livekit.DataPacket))
 	onMetricsMutex       sync.RWMutex
@@ -838,10 +858,6 @@ func (fake *FakeParticipant) ID() livekit.ParticipantID {
 	return fakeReturns.result1
 }
 
-func (fake *FakeParticipant) Name() livekit.ParticipantName {
-	return livekit.ParticipantName("Name")
-}
-
 func (fake *FakeParticipant) IDCallCount() int {
 	fake.iDMutex.RLock()
 	defer fake.iDMutex.RUnlock()
@@ -946,10 +962,6 @@ func (fake *FakeParticipant) IsAgent() bool {
 		return ret.result1
 	}
 	return fakeReturns.result1
-}
-
-func (fake *FakeParticipant) IsRemoteRelay() bool {
-	return false
 }
 
 func (fake *FakeParticipant) IsAgentCallCount() int {
@@ -1146,6 +1158,59 @@ func (fake *FakeParticipant) IsRecorderReturnsOnCall(i int, result1 bool) {
 	}{result1}
 }
 
+func (fake *FakeParticipant) IsRemoteRelay() bool {
+	fake.isRemoteRelayMutex.Lock()
+	ret, specificReturn := fake.isRemoteRelayReturnsOnCall[len(fake.isRemoteRelayArgsForCall)]
+	fake.isRemoteRelayArgsForCall = append(fake.isRemoteRelayArgsForCall, struct {
+	}{})
+	stub := fake.IsRemoteRelayStub
+	fakeReturns := fake.isRemoteRelayReturns
+	fake.recordInvocation("IsRemoteRelay", []interface{}{})
+	fake.isRemoteRelayMutex.Unlock()
+	if stub != nil {
+		return stub()
+	}
+	if specificReturn {
+		return ret.result1
+	}
+	return fakeReturns.result1
+}
+
+func (fake *FakeParticipant) IsRemoteRelayCallCount() int {
+	fake.isRemoteRelayMutex.RLock()
+	defer fake.isRemoteRelayMutex.RUnlock()
+	return len(fake.isRemoteRelayArgsForCall)
+}
+
+func (fake *FakeParticipant) IsRemoteRelayCalls(stub func() bool) {
+	fake.isRemoteRelayMutex.Lock()
+	defer fake.isRemoteRelayMutex.Unlock()
+	fake.IsRemoteRelayStub = stub
+}
+
+func (fake *FakeParticipant) IsRemoteRelayReturns(result1 bool) {
+	fake.isRemoteRelayMutex.Lock()
+	defer fake.isRemoteRelayMutex.Unlock()
+	fake.IsRemoteRelayStub = nil
+	fake.isRemoteRelayReturns = struct {
+		result1 bool
+	}{result1}
+}
+
+func (fake *FakeParticipant) IsRemoteRelayReturnsOnCall(i int, result1 bool) {
+	fake.isRemoteRelayMutex.Lock()
+	defer fake.isRemoteRelayMutex.Unlock()
+	fake.IsRemoteRelayStub = nil
+	if fake.isRemoteRelayReturnsOnCall == nil {
+		fake.isRemoteRelayReturnsOnCall = make(map[int]struct {
+			result1 bool
+		})
+	}
+	fake.isRemoteRelayReturnsOnCall[i] = struct {
+		result1 bool
+	}{result1}
+}
+
 func (fake *FakeParticipant) Kind() livekit.ParticipantInfo_Kind {
 	fake.kindMutex.Lock()
 	ret, specificReturn := fake.kindReturnsOnCall[len(fake.kindArgsForCall)]
@@ -1196,6 +1261,59 @@ func (fake *FakeParticipant) KindReturnsOnCall(i int, result1 livekit.Participan
 	}
 	fake.kindReturnsOnCall[i] = struct {
 		result1 livekit.ParticipantInfo_Kind
+	}{result1}
+}
+
+func (fake *FakeParticipant) Name() livekit.ParticipantName {
+	fake.nameMutex.Lock()
+	ret, specificReturn := fake.nameReturnsOnCall[len(fake.nameArgsForCall)]
+	fake.nameArgsForCall = append(fake.nameArgsForCall, struct {
+	}{})
+	stub := fake.NameStub
+	fakeReturns := fake.nameReturns
+	fake.recordInvocation("Name", []interface{}{})
+	fake.nameMutex.Unlock()
+	if stub != nil {
+		return stub()
+	}
+	if specificReturn {
+		return ret.result1
+	}
+	return fakeReturns.result1
+}
+
+func (fake *FakeParticipant) NameCallCount() int {
+	fake.nameMutex.RLock()
+	defer fake.nameMutex.RUnlock()
+	return len(fake.nameArgsForCall)
+}
+
+func (fake *FakeParticipant) NameCalls(stub func() livekit.ParticipantName) {
+	fake.nameMutex.Lock()
+	defer fake.nameMutex.Unlock()
+	fake.NameStub = stub
+}
+
+func (fake *FakeParticipant) NameReturns(result1 livekit.ParticipantName) {
+	fake.nameMutex.Lock()
+	defer fake.nameMutex.Unlock()
+	fake.NameStub = nil
+	fake.nameReturns = struct {
+		result1 livekit.ParticipantName
+	}{result1}
+}
+
+func (fake *FakeParticipant) NameReturnsOnCall(i int, result1 livekit.ParticipantName) {
+	fake.nameMutex.Lock()
+	defer fake.nameMutex.Unlock()
+	fake.NameStub = nil
+	if fake.nameReturnsOnCall == nil {
+		fake.nameReturnsOnCall = make(map[int]struct {
+			result1 livekit.ParticipantName
+		})
+	}
+	fake.nameReturnsOnCall[i] = struct {
+		result1 livekit.ParticipantName
 	}{result1}
 }
 
@@ -1578,8 +1696,12 @@ func (fake *FakeParticipant) Invocations() map[string][][]interface{} {
 	defer fake.isPublisherMutex.RUnlock()
 	fake.isRecorderMutex.RLock()
 	defer fake.isRecorderMutex.RUnlock()
+	fake.isRemoteRelayMutex.RLock()
+	defer fake.isRemoteRelayMutex.RUnlock()
 	fake.kindMutex.RLock()
 	defer fake.kindMutex.RUnlock()
+	fake.nameMutex.RLock()
+	defer fake.nameMutex.RUnlock()
 	fake.onMetricsMutex.RLock()
 	defer fake.onMetricsMutex.RUnlock()
 	fake.removePublishedTrackMutex.RLock()

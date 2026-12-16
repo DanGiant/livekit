@@ -4,7 +4,6 @@ package typesfakes
 import (
 	"sync"
 
-	"github.com/livekit/livekit-server/pkg/rtc/relay"
 	"github.com/livekit/livekit-server/pkg/rtc/relaylink"
 	"github.com/livekit/livekit-server/pkg/rtc/types"
 	"github.com/livekit/livekit-server/pkg/sfu"
@@ -33,19 +32,6 @@ type FakeMediaTrack struct {
 	addOnCloseMutex       sync.RWMutex
 	addOnCloseArgsForCall []struct {
 		arg1 func(isExpectedToResume bool)
-	}
-	AddRelayStub        func(*relay.RelayParticipant) (types.RelayedTrack, error)
-	addRelayMutex       sync.RWMutex
-	addRelayArgsForCall []struct {
-		arg1 *relay.RelayParticipant
-	}
-	addRelayReturns struct {
-		result1 types.RelayedTrack
-		result2 error
-	}
-	addRelayReturnsOnCall map[int]struct {
-		result1 types.RelayedTrack
-		result2 error
 	}
 	AddSubscriberStub        func(types.LocalParticipant) (types.SubscribedTrack, error)
 	addSubscriberMutex       sync.RWMutex
@@ -476,70 +462,6 @@ func (fake *FakeMediaTrack) AddOnCloseArgsForCall(i int) func(isExpectedToResume
 	defer fake.addOnCloseMutex.RUnlock()
 	argsForCall := fake.addOnCloseArgsForCall[i]
 	return argsForCall.arg1
-}
-
-func (fake *FakeMediaTrack) AddRelay(arg1 *relay.RelayParticipant) (types.RelayedTrack, error) {
-	fake.addRelayMutex.Lock()
-	ret, specificReturn := fake.addRelayReturnsOnCall[len(fake.addRelayArgsForCall)]
-	fake.addRelayArgsForCall = append(fake.addRelayArgsForCall, struct {
-		arg1 *relay.RelayParticipant
-	}{arg1})
-	stub := fake.AddRelayStub
-	fakeReturns := fake.addRelayReturns
-	fake.recordInvocation("AddRelay", []interface{}{arg1})
-	fake.addRelayMutex.Unlock()
-	if stub != nil {
-		return stub(arg1)
-	}
-	if specificReturn {
-		return ret.result1, ret.result2
-	}
-	return fakeReturns.result1, fakeReturns.result2
-}
-
-func (fake *FakeMediaTrack) AddRelayCallCount() int {
-	fake.addRelayMutex.RLock()
-	defer fake.addRelayMutex.RUnlock()
-	return len(fake.addRelayArgsForCall)
-}
-
-func (fake *FakeMediaTrack) AddRelayCalls(stub func(*relay.RelayParticipant) (types.RelayedTrack, error)) {
-	fake.addRelayMutex.Lock()
-	defer fake.addRelayMutex.Unlock()
-	fake.AddRelayStub = stub
-}
-
-func (fake *FakeMediaTrack) AddRelayArgsForCall(i int) *relay.RelayParticipant {
-	fake.addRelayMutex.RLock()
-	defer fake.addRelayMutex.RUnlock()
-	argsForCall := fake.addRelayArgsForCall[i]
-	return argsForCall.arg1
-}
-
-func (fake *FakeMediaTrack) AddRelayReturns(result1 types.RelayedTrack, result2 error) {
-	fake.addRelayMutex.Lock()
-	defer fake.addRelayMutex.Unlock()
-	fake.AddRelayStub = nil
-	fake.addRelayReturns = struct {
-		result1 types.RelayedTrack
-		result2 error
-	}{result1, result2}
-}
-
-func (fake *FakeMediaTrack) AddRelayReturnsOnCall(i int, result1 types.RelayedTrack, result2 error) {
-	fake.addRelayMutex.Lock()
-	defer fake.addRelayMutex.Unlock()
-	fake.AddRelayStub = nil
-	if fake.addRelayReturnsOnCall == nil {
-		fake.addRelayReturnsOnCall = make(map[int]struct {
-			result1 types.RelayedTrack
-			result2 error
-		})
-	}
-	fake.addRelayReturnsOnCall[i] = struct {
-		result1 types.RelayedTrack
-		result2 error
-	}{result1, result2}
 }
 
 func (fake *FakeMediaTrack) AddSubscriber(arg1 types.LocalParticipant) (types.SubscribedTrack, error) {
@@ -2302,8 +2224,6 @@ func (fake *FakeMediaTrack) Invocations() map[string][][]interface{} {
 	defer fake.addLinkRelayMutex.RUnlock()
 	fake.addOnCloseMutex.RLock()
 	defer fake.addOnCloseMutex.RUnlock()
-	fake.addRelayMutex.RLock()
-	defer fake.addRelayMutex.RUnlock()
 	fake.addSubscriberMutex.RLock()
 	defer fake.addSubscriberMutex.RUnlock()
 	fake.clearAllReceiversMutex.RLock()

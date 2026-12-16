@@ -68,11 +68,10 @@ func TestRelayLinkParticipant_NoTransportManager(t *testing.T) {
 	require.NoError(t, p.Close(false, types.ParticipantCloseReasonRoomClosed, false))
 }
 
-func TestRelayLinkParticipant_SkipsAddTrackRelayToAllNodes(t *testing.T) {
+func TestRelayLinkParticipant_IsRemoteRelay(t *testing.T) {
 	p := newRelayLinkParticipantForTest(t, "relay-bob")
 	p.ActivateRelayLink()
 
-	// onTrackPublished path guards with IsRemoteRelay; CanRelay is also false.
 	require.False(t, p.CanRelay())
 	require.True(t, p.IsRemoteRelay())
 }

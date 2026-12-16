@@ -228,7 +228,6 @@ type ParticipantImpl struct {
 	*TransportManager
 	*UpTrackManager
 	*SubscriptionManager
-	*RelayManager
 
 	icQueue [2]atomic.Pointer[webrtc.ICECandidate]
 
@@ -281,9 +280,6 @@ type ParticipantImpl struct {
 	// loggers for publisher and subscriber
 	pubLogger logger.Logger
 	subLogger logger.Logger
-
-	// loggers for relay
-	relayLogger logger.Logger
 }
 
 func NewParticipant(params ParticipantParams) (*ParticipantImpl, error) {
@@ -317,7 +313,6 @@ func NewParticipant(params ParticipantParams) (*ParticipantImpl, error) {
 		connectionQuality: livekit.ConnectionQuality_EXCELLENT,
 		pubLogger:         params.Logger.WithComponent(sutils.ComponentPub),
 		subLogger:         params.Logger.WithComponent(sutils.ComponentSub),
-		relayLogger:       params.Logger.WithComponent(sutils.ComponentRelay),
 	}
 	if !params.DisableSupervisor {
 		p.supervisor = supervisor.NewParticipantSupervisor(supervisor.ParticipantSupervisorParams{Logger: params.Logger})
@@ -356,7 +351,6 @@ func NewParticipant(params ParticipantParams) (*ParticipantImpl, error) {
 
 	p.setupUpTrackManager()
 	p.setupSubscriptionManager()
-	p.setupRelayManager()
 	p.setupMetrics()
 
 	return p, nil
@@ -1142,7 +1136,6 @@ func (p *ParticipantImpl) Close(sendLeave bool, reason types.ParticipantCloseRea
 		if p.TransportManager != nil {
 			p.TransportManager.Close()
 		}
-		p.RelayManager.Close()
 
 		p.metricsCollector.Stop()
 		p.metricsReporter.Stop()
@@ -1721,17 +1714,6 @@ func (p *ParticipantImpl) setupSubscriptionManager() {
 	})
 }
 
-func (p *ParticipantImpl) setupRelayManager() {
-	p.RelayManager = NewRelayManager(RelayManagerParams{
-		Participant:   p,
-		Logger:        p.relayLogger.WithoutSampler(),
-		TrackResolver: p.params.TrackResolver,
-		Telemetry:     p.params.Telemetry,
-		//RelayLimitVideo: 10,
-		//RelayLimitAudio: 10,
-	})
-}
-
 func (p *ParticipantImpl) MetricsCollectorTimeToCollectMetrics() {
 	if p.TransportManager == nil {
 		return
@@ -1941,13 +1923,6 @@ func (p *ParticipantImpl) onMediaTrack(rtcTrack *webrtc.TrackRemote, rtpReceiver
 		}
 	}
 
-	if !p.IsRemoteRelay() {
-		// TODO: remove the kind is VIDEO check
-		//if publishedTrack.Kind() == livekit.TrackType_VIDEO {
-		//	p.AddTrackRelayToAllNodes(publishedTrack.ID())
-		//}
-		p.AddTrackRelayToAllNodes(publishedTrack.ID())
-	}
 }
 
 func (p *ParticipantImpl) handlePendingRemoteTracks() {

@@ -56,6 +56,9 @@ func NewRTCRelayService(conf config.RtcRelayConfig, node routing.LocalNode, room
 	if !conf.Enabled {
 		return nil, nil
 	}
+	if !conf.TCP.IsConfigured() {
+		return nil, errors.New("RTC relay enabled but TCP is not configured")
+	}
 
 	natsConn, err := getNatsConnection(&conf.Nats)
 	if err != nil {
@@ -90,24 +93,21 @@ func NewRTCRelayService(conf config.RtcRelayConfig, node routing.LocalNode, room
 		return nil, err
 	}
 
-	var linkManager *relaylink.Manager
-	if conf.TCP.IsConfigured() {
-		keys := map[string]string{}
-		if roomManager != nil && roomManager.config != nil {
-			keys = roomManager.config.Keys
-		}
-		linkManager, err = relaylink.NewManager(relaylink.ManagerParams{
-			LocalNodeID: node.NodeID(),
-			Config:      conf.TCP,
-			Logger:      logger.GetLogger(),
-			Keys:        keys,
-			OnEnvelope:  roomManager.onRelayEnvelope,
-			OnReady:     roomManager.onRelayLinkReady,
-			OnClosed:    roomManager.onRelayLinkClosed,
-		})
-		if err != nil {
-			return nil, err
-		}
+	keys := map[string]string{}
+	if roomManager != nil && roomManager.config != nil {
+		keys = roomManager.config.Keys
+	}
+	linkManager, err := relaylink.NewManager(relaylink.ManagerParams{
+		LocalNodeID: node.NodeID(),
+		Config:      conf.TCP,
+		Logger:      logger.GetLogger(),
+		Keys:        keys,
+		OnEnvelope:  roomManager.onRelayEnvelope,
+		OnReady:     roomManager.onRelayLinkReady,
+		OnClosed:    roomManager.onRelayLinkClosed,
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	return &RTCRelayService{
@@ -120,18 +120,14 @@ func NewRTCRelayService(conf config.RtcRelayConfig, node routing.LocalNode, room
 	}, nil
 }
 
-// Start registers NATS signal topics and starts the TCP FlatBuffer relay listener.
+// Start starts the TCP FlatBuffer relay listener.
+// RoomOnline, RoomOffline, and NodeOffline are registered when the signal server
+// is constructed. The PeerConnection RoomSignalRelay node topic is not registered.
 func (s *RTCRelayService) Start() error {
-	if err := s.signalServer.Start(); err != nil {
-		return err
+	if s.linkManager == nil {
+		return errors.New("RTC relay TCP link manager is not configured")
 	}
-	if s.linkManager != nil {
-		if err := s.linkManager.Start(); err != nil {
-			s.signalServer.Stop()
-			return err
-		}
-	}
-	return nil
+	return s.linkManager.Start()
 }
 
 // Stop closes the TCP link manager and NATS relay signal server.

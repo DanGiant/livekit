@@ -17,7 +17,6 @@ package rtc
 import (
 	"context"
 	"fmt"
-	"github.com/livekit/livekit-server/pkg/rtc/relay"
 	"math"
 	"slices"
 	"sort"
@@ -380,7 +379,7 @@ func (r *Room) RemoveRemoteRoom(remoteNodeId livekit.NodeID) (*RemoteRoom, error
 	r.lock.Unlock()
 
 	if !ok {
-		return nil, relay.ErrNoRemoteRoom
+		return nil, ErrNoRemoteRoom
 	} else {
 		return remoteRoom, nil
 	}
@@ -392,7 +391,7 @@ func (r *Room) GetRemoteRoom(remoteNodeId livekit.NodeID) (*RemoteRoom, error) {
 	r.lock.RUnlock()
 
 	if !ok {
-		return nil, relay.ErrNoRemoteRoom
+		return nil, ErrNoRemoteRoom
 	} else {
 		return remoteRoom, nil
 	}

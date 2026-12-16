@@ -35,6 +35,8 @@ var (
 	ErrNameExceedsLimits        = errors.New("name length exceeds limits")
 	ErrMetadataExceedsLimits    = errors.New("metadata size exceeds limits")
 	ErrAttributesExceedsLimits  = errors.New("attributes size exceeds limits")
+	ErrNoRemoteRoom             = errors.New("no remote room found")
+	ErrParticipantIsNotInRoom   = errors.New("participant in not in the room")
 
 	// Track subscription related
 	ErrNoTrackPermission         = errors.New("participant is not allowed to subscribe to this track")

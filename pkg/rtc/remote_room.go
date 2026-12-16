@@ -1,7 +1,6 @@
 package rtc
 
 import (
-	"github.com/livekit/livekit-server/pkg/rtc/relay"
 	"github.com/livekit/livekit-server/pkg/rtc/relaylink"
 	"github.com/livekit/livekit-server/pkg/rtc/relaylink/fbs"
 	"github.com/livekit/livekit-server/pkg/rtc/types"
@@ -334,7 +333,7 @@ func (m *RemoteRoom) reconcileParticipantRelaying(r *participantRelaying) {
 			}
 		}
 		if r.participant == nil {
-			m.logger.Errorw("participant not found", relay.ErrParticipantIsNotInRoom,
+			m.logger.Errorw("participant not found", ErrParticipantIsNotInRoom,
 				"RoomName", m.room.Name(), "participantID", r.participantID)
 			r.setDesired(false)
 			return

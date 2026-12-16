@@ -5,15 +5,12 @@ import (
 	"github.com/livekit/livekit-server/pkg/config"
 	"github.com/livekit/livekit-server/pkg/routing"
 	"github.com/livekit/livekit-server/pkg/rpc"
-	"github.com/livekit/livekit-server/pkg/telemetry/prometheus"
 	"github.com/livekit/protocol/livekit"
 	"github.com/livekit/protocol/logger"
 	lrpc "github.com/livekit/protocol/rpc"
-	"github.com/livekit/protocol/utils/guid"
 	"github.com/livekit/psrpc"
 	"github.com/livekit/psrpc/pkg/middleware"
 	"go.uber.org/atomic"
-	"google.golang.org/protobuf/proto"
 	"log"
 	"time"
 )
@@ -33,14 +30,6 @@ type RelaySessionHandler interface {
 	HandleRoomOffline(ctx context.Context, roomName livekit.RoomName, fromNode livekit.NodeID) error
 
 	HandleNodeOffline(ctx context.Context, fromNode livekit.NodeID) error
-
-	HandleRelaySession(
-		ctx context.Context,
-		pi routing.ParticipantRelayInit,
-		connectionID livekit.ConnectionID,
-		requestSource routing.MessageSource,
-		responseSink routing.MessageSink,
-	) error
 }
 
 type defaultRelaySessionHandler struct {
@@ -104,80 +93,12 @@ func (s *defaultRelaySessionHandler) HandleNodeOffline(ctx context.Context, remo
 	return nil
 }
 
-func (s *defaultRelaySessionHandler) HandleRelaySession(
-	ctx context.Context,
-	pri routing.ParticipantRelayInit,
-	connectionID livekit.ConnectionID,
-	requestSource routing.MessageSource,
-	responseSink routing.MessageSink,
-) error {
-	prometheus.IncrementParticipantRtcInit(1)
-
-	room := s.roomManager.GetRoom(context.Background(), livekit.RoomName(pri.RoomName))
-	if room == nil {
-		logger.Infow("HandleRelaySession: room not found", "room", pri.RoomName)
-		return ErrRoomNotFound
-	}
-
-	return s.roomManager.StartRelayInSession(ctx, pri, requestSource, responseSink, false)
-
-	//go func() {
-	//	defer func() {
-	//		requestSource.Close()
-	//	}()
-	//
-	//	respTicker := time.NewTicker(5 * time.Second)
-	//	defer respTicker.Stop()
-	//
-	//	for {
-	//		select {
-	//		case <-respTicker.C:
-	//			log.Printf("timed out while waiting for signal response")
-	//			return
-	//		case msg := <-requestSource.ReadChan():
-	//			if msg == nil {
-	//				log.Printf("No message! Close relay session's request channel")
-	//				return
-	//			}
-	//
-	//			req := msg.(*livekit.SignalRequest)
-	//			switch req.GetMessage().(type) {
-	//			case *livekit.SignalRequest_Offer:
-	//				log.Printf("Received offer")
-	//			case *livekit.SignalRequest_Answer:
-	//				log.Printf("Received answer")
-	//			case *livekit.SignalRequest_PingReq:
-	//				log.Printf("Received Request: %v", req)
-	//				respTicker.Stop()
-	//				respTicker = time.NewTicker(5 * time.Second)
-	//				go func() {
-	//					resMsg := livekit.SignalResponse_PongResp{PongResp: &livekit.Pong{
-	//						Timestamp: time.Now().UnixMilli(),
-	//					}}
-	//					resMessageOut := &livekit.SignalResponse{
-	//						Message: &resMsg,
-	//					}
-	//					err := responseSink.WriteMessage(resMessageOut)
-	//					if err != nil {
-	//						log.Printf("Error writing response: %v", err)
-	//					}
-	//					log.Printf("Response: %v", resMsg)
-	//				}()
-	//			}
-	//		}
-	//	}
-	//}()
-	//
-	//return nil
-}
-
 //counterfeiter:generate . SignalClient
 type CloudRelaySignalClient interface {
 	ActiveCount() int
 	RoomOnline(ctx context.Context, roomName livekit.RoomName, isServerNode bool) (nodes []RemoteRelayNode, err error)
 	RoomOffline(ctx context.Context, roomName livekit.RoomName) (nodes *[]livekit.NodeID, err error)
 	NodeOffline(ctx context.Context) (nodes []livekit.NodeID, err error)
-	StartParticipantRelaySignal(ctx context.Context, roomName livekit.RoomName, toNode livekit.NodeID, pri routing.ParticipantRelayInit) (connectionID livekit.ConnectionID, reqSink routing.MessageSink, resSource routing.MessageSource, err error)
 }
 
 type cloudRelayServiceSignalClient struct {
@@ -355,81 +276,6 @@ func (r *cloudRelayServiceSignalClient) NodeOffline(ctx context.Context) ([]live
 	}
 }
 
-func (r *cloudRelayServiceSignalClient) StartParticipantRelaySignal(
-	ctx context.Context,
-	roomName livekit.RoomName,
-	toNode livekit.NodeID,
-	pri routing.ParticipantRelayInit,
-) (
-	connectionID livekit.ConnectionID,
-	reqSink routing.MessageSink,
-	resSource routing.MessageSource,
-	err error,
-) {
-	connectionID = livekit.ConnectionID(guid.New("CO_"))
-
-	srs, err := pri.ToStartRelaySession(roomName, connectionID)
-	if err != nil {
-		return
-	}
-
-	l := logger.GetLogger().WithValues(
-		"room", roomName,
-		"toNode", toNode,
-		"pID", pri.ID,
-		"participant", pri.Identity,
-		"connID", connectionID,
-	)
-
-	l.Infow("starting cloud relay signal connection")
-
-	stream, err := r.client.RoomSignalRelay(ctx, toNode)
-	if err != nil {
-		l.Errorw("failed to start cloud relay signal stream", err)
-		prometheus.MessageCounter.WithLabelValues("cloud_relay_signal", "failure").Add(1)
-		return connectionID, nil, nil, err
-	}
-
-	err = stream.Send(&rpc.RoomSignalRelayRequest{StartRelaySession: srs})
-	if err != nil {
-		l.Errorw("failed to send RoomSignalRelayRequest", err)
-		prometheus.MessageCounter.WithLabelValues("cloud_relay_signal", "failure").Add(1)
-		err2 := stream.Close(err)
-		if err2 != nil {
-			l.Errorw("failed to close relay signal stream", err2)
-		}
-		return connectionID, nil, nil, err
-	}
-
-	sink := routing.NewSignalMessageSink(routing.SignalSinkParams[*rpc.RoomSignalRelayRequest, *rpc.RoomSignalRelayResponse]{
-		Logger:         l,
-		Stream:         stream,
-		Config:         r.config,
-		Writer:         roomSignalRelayRequestMessageWriter{},
-		CloseOnFailure: true,
-		BlockOnClose:   true,
-		ConnectionID:   connectionID,
-	})
-	resChan := routing.NewDefaultMessageChannel(connectionID)
-
-	go func() {
-		r.active.Inc()
-		defer r.active.Dec()
-
-		err := routing.CopySignalStreamToMessageChannel[*rpc.RoomSignalRelayRequest, *rpc.RoomSignalRelayResponse](
-			stream,
-			resChan,
-			roomSignalRelayResponseMessageReader{},
-			r.config,
-		)
-		l.Debugw("could relay signal stream closed", "error", err)
-
-		resChan.Close()
-	}()
-
-	return connectionID, sink, resChan, nil
-}
-
 type CloudRelaySignalServer struct {
 	server   rpc.TypedCloudRelayServiceServer
 	nodeID   livekit.NodeID
@@ -471,60 +317,13 @@ func NewDefaultCloudRelaySignalServer(
 		&defaultRelaySessionHandler{currentNode, roomName, roomManager}, relayAddr)
 }
 
+// Start registers nothing. RoomOnline, RoomOffline, and NodeOffline are already
+// registered when the server is constructed. The PeerConnection RoomSignalRelay
+// node topic is intentionally not registered.
 func (s *CloudRelaySignalServer) Start() error {
-	logger.Debugw("starting relay signal server", "topic", s.nodeID)
-	log.Printf("starting relay signal server with topic: %s", s.nodeID)
-	return s.server.RegisterAllNodeTopics(s.nodeID)
+	return nil
 }
 
 func (s *CloudRelaySignalServer) Stop() {
 	s.server.Kill()
-}
-
-type roomSignalRelayRequestMessageWriter struct{}
-
-func (e roomSignalRelayRequestMessageWriter) Write(seq uint64, close bool, msgs []proto.Message) *rpc.RoomSignalRelayRequest {
-	r := &rpc.RoomSignalRelayRequest{
-		Seq:      seq,
-		Requests: make([]*livekit.SignalRequest, 0, len(msgs)),
-		Close:    close,
-	}
-	for _, m := range msgs {
-		r.Requests = append(r.Requests, m.(*livekit.SignalRequest))
-	}
-	return r
-}
-
-type roomSignalRelayResponseMessageReader struct{}
-
-func (e roomSignalRelayResponseMessageReader) Read(rm *rpc.RoomSignalRelayResponse) ([]proto.Message, error) {
-	msgs := make([]proto.Message, 0, len(rm.Responses))
-	for _, m := range rm.Responses {
-		msgs = append(msgs, m)
-	}
-	return msgs, nil
-}
-
-type roomSignalRelayResponseMessageWriter struct{}
-
-func (e roomSignalRelayResponseMessageWriter) Write(seq uint64, close bool, msgs []proto.Message) *rpc.RoomSignalRelayResponse {
-	r := &rpc.RoomSignalRelayResponse{
-		Seq:       seq,
-		Responses: make([]*livekit.SignalResponse, 0, len(msgs)),
-		Close:     close,
-	}
-	for _, m := range msgs {
-		r.Responses = append(r.Responses, m.(*livekit.SignalResponse))
-	}
-	return r
-}
-
-type roomSignalRelayRequestMessageReader struct{}
-
-func (e roomSignalRelayRequestMessageReader) Read(rm *rpc.RoomSignalRelayRequest) ([]proto.Message, error) {
-	msgs := make([]proto.Message, 0, len(rm.Requests))
-	for _, m := range rm.Requests {
-		msgs = append(msgs, m)
-	}
-	return msgs, nil
 }
