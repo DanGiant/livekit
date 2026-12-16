@@ -83,7 +83,7 @@ func TestSendQueue_FramesWrittenInOrder(t *testing.T) {
 
 	q := newSendQueue()
 	defer q.close()
-	q.start(a, func(error) {})
+	q.start(a, func(error) {}, nil)
 
 	const n = 300
 	got := make(chan []byte, n)

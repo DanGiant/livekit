@@ -1570,13 +1570,16 @@ func (r *Room) relayDataPacketToRemoteRooms(source types.LocalParticipant, kind 
 	if source != nil && dto.SenderIdentity != "" {
 		dto.SenderSID = string(source.ID())
 	}
+	packetType := relaylink.DataPacketTypeLabel(dto.PacketValueType)
 	for _, remoteRoom := range remoteRooms {
 		if !r.remoteRoomWantsDataPacket(remoteRoom.GetRemoteNodeID(), dp) {
 			continue
 		}
 		if err := remoteRoom.SendDataPacket(dto); err != nil {
 			r.Logger.Debugw("relay data packet failed", "err", err, "remoteNodeID", remoteRoom.GetRemoteNodeID())
+			continue
 		}
+		prometheus.RecordRelayDataPacket(packetType, prometheus.RelayDataDirectionOut)
 	}
 }
 

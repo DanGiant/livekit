@@ -31,6 +31,7 @@ import (
 	"github.com/livekit/livekit-server/pkg/rtc/relaylink"
 	"github.com/livekit/livekit-server/pkg/rtc/relaylink/fbs"
 	"github.com/livekit/livekit-server/pkg/rtc/types"
+	"github.com/livekit/livekit-server/pkg/telemetry/prometheus"
 )
 
 var (
@@ -616,6 +617,7 @@ func (r *RoomManager) applyDataPacketRelay(ctx context.Context, roomName livekit
 		return
 	}
 	room.DeliverRelayedDataPacket(dto.Kind, dp)
+	prometheus.RecordRelayDataPacket(relaylink.DataPacketTypeLabel(dto.PacketValueType), prometheus.RelayDataDirectionIn)
 }
 
 // routeSenderReport applies a sender report to the RelayIn buffer of its channel. A channel that is not published

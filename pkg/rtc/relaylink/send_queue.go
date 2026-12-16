@@ -94,6 +94,8 @@ type sendQueue struct {
 	// wake signals the writer that frames were queued; done is closed when the queue is closed
 	wake chan struct{}
 	done chan struct{}
+	// onStats reports the queue depth after a write drained frames; nil is fine
+	onStats func(delay time.Duration, bytes int64)
 }
 
 func newSendQueue() *sendQueue {
@@ -103,8 +105,9 @@ func newSendQueue() *sendQueue {
 	}
 }
 
-// start runs the writer for conn. onErr is called once if a write fails. It returns at once.
-func (q *sendQueue) start(conn net.Conn, onErr func(error)) {
+// start runs the writer for conn. onErr is called once if a write fails. onStats may be nil.
+func (q *sendQueue) start(conn net.Conn, onErr func(error), onStats func(delay time.Duration, bytes int64)) {
+	q.onStats = onStats
 	go q.run(conn, onErr)
 }
 
@@ -167,6 +170,13 @@ func (q *sendQueue) Len() int {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	return len(q.frames)
+}
+
+// Bytes returns the queued outbound size, including the frame in flight.
+func (q *sendQueue) Bytes() int64 {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.bytes
 }
 
 // Delay returns the current queueing delay.
@@ -235,6 +245,12 @@ func (q *sendQueue) run(conn net.Conn, onErr func(error)) {
 			q.frames[i] = queuedFrame{}
 		}
 		q.frames = q.frames[n:]
+		delay := q.delayLocked(time.Now())
+		bytes := q.bytes
+		onStats := q.onStats
 		q.mu.Unlock()
+		if onStats != nil {
+			onStats(delay, bytes)
+		}
 	}
 }

@@ -25,6 +25,7 @@ import (
 
 	"github.com/livekit/livekit-server/pkg/config"
 	"github.com/livekit/livekit-server/pkg/rtc/relaylink/fbs"
+	"github.com/livekit/livekit-server/pkg/telemetry/prometheus"
 	"github.com/livekit/protocol/livekit"
 	"github.com/livekit/protocol/logger"
 	"go.uber.org/atomic"
@@ -580,6 +581,7 @@ func (m *Manager) onLinkClosed(link *Link, cause error) {
 }
 
 func (m *Manager) scheduleReconnect(remoteNodeID livekit.NodeID, addr string, epoch uint64) {
+	prometheus.RecordRelayReconnect()
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()

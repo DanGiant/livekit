@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/livekit/livekit-server/pkg/rtc/relaylink/fbs"
+	"github.com/livekit/livekit-server/pkg/telemetry/prometheus"
 	"github.com/livekit/protocol/livekit"
 )
 
@@ -294,7 +295,13 @@ func (m *Manager) readControlLoop(link *Link) error {
 		}
 		switch env.Body.Type {
 		case fbs.EnvelopeBodyHeartbeat:
-			// peer liveness only; RTT computation reserved for later.
+			// SentAtUs is the peer's send wall clock. With roughly synced clocks this is one-way delay.
+			if hb, ok := env.Body.Value.(*fbs.HeartbeatT); ok && hb.SentAtUs > 0 {
+				delayUs := int64(time.Now().UnixMicro()) - int64(hb.SentAtUs)
+				if delayUs >= 0 && time.Duration(delayUs)*time.Microsecond <= m.heartbeatTimeout {
+					prometheus.RecordRelayLinkRTT(time.Duration(delayUs) * time.Microsecond)
+				}
+			}
 		default:
 			// Application envelopes are handled in later phases.
 			if m.onEnvelope != nil {

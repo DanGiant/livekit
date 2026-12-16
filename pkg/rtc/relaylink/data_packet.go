@@ -82,3 +82,31 @@ func DecodeDataPacketRelay(env *fbs.RelayEnvelopeT) (DataPacketRelayDTO, error) 
 		DataPacketProto:       body.DataPacketProto,
 	}, nil
 }
+
+// DataPacketTypeLabel returns the prometheus type label of PacketValueType.
+func DataPacketTypeLabel(v byte) string {
+	switch v {
+	case DataPacketValueUser:
+		return "user"
+	case DataPacketValueChat:
+		return "chat"
+	case DataPacketValueStreamHeader:
+		return "stream_header"
+	case DataPacketValueStreamChunk:
+		return "stream_chunk"
+	case DataPacketValueStreamTrailer:
+		return "stream_trailer"
+	case DataPacketValueRpcRequest:
+		return "rpc_request"
+	case DataPacketValueRpcAck:
+		return "rpc_ack"
+	case DataPacketValueRpcResponse:
+		return "rpc_response"
+	case DataPacketValueSipDtmf:
+		return "sip_dtmf"
+	case DataPacketValueTranscription:
+		return "transcription"
+	default:
+		return "unknown"
+	}
+}

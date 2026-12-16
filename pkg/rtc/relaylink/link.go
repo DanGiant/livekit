@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/livekit/livekit-server/pkg/rtc/relaylink/fbs"
+	"github.com/livekit/livekit-server/pkg/telemetry/prometheus"
 	"github.com/livekit/protocol/livekit"
 	"go.uber.org/atomic"
 )
@@ -115,6 +116,7 @@ func newLink(
 	}
 	l.epoch.Store(epoch)
 	l.state.Store(int32(LinkStateConnecting))
+	prometheus.RecordRelayLinkStateChange("", prometheus.RelayLinkStateConnecting)
 	l.touchRecv()
 	return l
 }
@@ -219,7 +221,7 @@ func (l *Link) setControl(c net.Conn) error {
 		return ErrControlExists
 	}
 	l.control = c
-	l.controlQ.start(c, l.onWriteError)
+	l.controlQ.start(c, l.onWriteError, l.queueStatsReporter("control"))
 	return nil
 }
 
@@ -240,19 +242,24 @@ func (l *Link) setMedia(index int, c net.Conn) error {
 		return ErrMediaIndexExists
 	}
 	l.media[index] = c
-	l.mediaQ[index].start(c, l.onWriteError)
+	l.mediaQ[index].start(c, l.onWriteError, l.queueStatsReporter(prometheus.RelayMediaConnLabel(index)))
 	return nil
 }
 
 func (l *Link) markHandshaking() {
-	l.state.CompareAndSwap(int32(LinkStateConnecting), int32(LinkStateHandshaking))
+	if l.state.CompareAndSwap(int32(LinkStateConnecting), int32(LinkStateHandshaking)) {
+		prometheus.RecordRelayLinkStateChange(prometheus.RelayLinkStateConnecting, prometheus.RelayLinkStateHandshaking)
+	}
 }
 
 func (l *Link) markReady() {
 	if l.closed.Load() {
 		return
 	}
-	l.state.Store(int32(LinkStateReady))
+	prev := LinkState(l.state.Swap(int32(LinkStateReady)))
+	if prev != LinkStateReady {
+		prometheus.RecordRelayLinkStateChange(relayLinkStateLabel(prev), prometheus.RelayLinkStateReady)
+	}
 	l.touchRecv()
 	select {
 	case <-l.readyCh:
@@ -281,7 +288,7 @@ func (l *Link) writeControlPayload(payload []byte) error {
 	if !hasConn {
 		return ErrLinkIncomplete
 	}
-	return l.enqueue(l.controlQueue(), payload, false)
+	return l.enqueue(l.controlQueue(), payload, false, "control")
 }
 
 // WriteMedia serializes and queues a FlatBuffer envelope on media connection index. It is never dropped.
@@ -315,7 +322,7 @@ func (l *Link) writeMedia(index int, payload []byte, droppable bool) error {
 	if err != nil {
 		return err
 	}
-	return l.enqueue(q, payload, droppable)
+	return l.enqueue(q, payload, droppable, prometheus.RelayMediaConnLabel(index))
 }
 
 func (l *Link) mediaQueue(index int) (*sendQueue, error) {
@@ -337,14 +344,16 @@ func (l *Link) controlQueue() *sendQueue {
 }
 
 // enqueue queues payload on q and applies the backpressure policy. A disconnect limit closes the link.
-func (l *Link) enqueue(q *sendQueue, payload []byte, droppable bool) error {
+func (l *Link) enqueue(q *sendQueue, payload []byte, droppable bool, conn string) error {
 	err := q.enqueue(payload, l.bp, droppable)
+	prometheus.RecordRelaySendQueue(l.RemoteNodeID, conn, q.Delay(), q.Bytes())
 	switch {
 	case errors.Is(err, errBackpressureDisconnect):
 		_ = l.closeWithCause(fmt.Errorf("%w: send queue over disconnect limit", ErrLinkClosed))
 		return ErrLinkClosed
 	case errors.Is(err, ErrMediaBackpressure):
 		l.dropped.Inc()
+		prometheus.RecordRelayDroppedFrames(1)
 	}
 	return err
 }
@@ -372,7 +381,10 @@ func (l *Link) closeWithCause(cause error) error {
 	if !l.closed.CompareAndSwap(false, true) {
 		return nil
 	}
-	l.state.Store(int32(LinkStateClosed))
+	prev := LinkState(l.state.Swap(int32(LinkStateClosed)))
+	if prev != LinkStateClosed {
+		prometheus.RecordRelayLinkStateChange(relayLinkStateLabel(prev), "")
+	}
 
 	select {
 	case <-l.doneCh:
@@ -403,10 +415,33 @@ func (l *Link) closeWithCause(cause error) error {
 	l.controlQ.close()
 	closeOne(l.control)
 	l.control = nil
+	conns := make([]string, 0, 1+len(l.media))
+	conns = append(conns, "control")
 	for i, c := range l.media {
 		l.mediaQ[i].close()
 		closeOne(c)
 		l.media[i] = nil
+		conns = append(conns, prometheus.RelayMediaConnLabel(i))
 	}
+	prometheus.ClearRelaySendQueue(l.RemoteNodeID, conns...)
 	return firstErr
+}
+
+func (l *Link) queueStatsReporter(conn string) func(time.Duration, int64) {
+	return func(delay time.Duration, bytes int64) {
+		prometheus.RecordRelaySendQueue(l.RemoteNodeID, conn, delay, bytes)
+	}
+}
+
+func relayLinkStateLabel(state LinkState) string {
+	switch state {
+	case LinkStateConnecting:
+		return prometheus.RelayLinkStateConnecting
+	case LinkStateHandshaking:
+		return prometheus.RelayLinkStateHandshaking
+	case LinkStateReady:
+		return prometheus.RelayLinkStateReady
+	default:
+		return ""
+	}
 }

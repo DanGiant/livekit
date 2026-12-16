@@ -20,10 +20,12 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"time"
 
 	flatbuffers "github.com/google/flatbuffers/go"
 
 	"github.com/livekit/livekit-server/pkg/rtc/relaylink/fbs"
+	"github.com/livekit/livekit-server/pkg/telemetry/prometheus"
 )
 
 // MaxEnvelopeSize is the maximum FlatBuffer payload size (excluding the 4-byte length prefix).
@@ -94,12 +96,14 @@ func EncodeEnvelope(env *fbs.RelayEnvelopeT) ([]byte, error) {
 		return nil, ErrNilEnvelope
 	}
 
+	start := time.Now()
 	builder := acquireBuilder()
 	defer releaseBuilder(builder)
 
 	offset := env.Pack(builder)
 	fbs.FinishRelayEnvelopeBuffer(builder, offset)
 	payload := builder.FinishedBytes()
+	prometheus.RecordRelayFbEncode(time.Since(start))
 	if len(payload) == 0 {
 		return nil, ErrEnvelopeEmpty
 	}
@@ -137,5 +141,8 @@ func DecodeEnvelope(payload []byte) (*fbs.RelayEnvelopeT, error) {
 	if len(payload) > MaxEnvelopeSize {
 		return nil, fmt.Errorf("%w: %d", ErrEnvelopeTooLarge, len(payload))
 	}
-	return fbs.GetRootAsRelayEnvelope(payload, 0).UnPack(), nil
+	start := time.Now()
+	env := fbs.GetRootAsRelayEnvelope(payload, 0).UnPack()
+	prometheus.RecordRelayFbDecode(time.Since(start))
+	return env, nil
 }

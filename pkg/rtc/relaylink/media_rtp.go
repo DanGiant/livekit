@@ -20,6 +20,9 @@ import (
 	flatbuffers "github.com/google/flatbuffers/go"
 
 	"github.com/livekit/livekit-server/pkg/rtc/relaylink/fbs"
+	"time"
+
+	"github.com/livekit/livekit-server/pkg/telemetry/prometheus"
 )
 
 // MediaRtpDTO is the application view of a MediaRtp envelope body.
@@ -71,6 +74,7 @@ func encodeMediaRtpPayload(
 	if builder == nil {
 		return nil, ErrNilEnvelope
 	}
+	start := time.Now()
 	builder.Reset()
 
 	rtpOff := builder.CreateByteVector(dto.RTPPacket)
@@ -99,5 +103,6 @@ func encodeMediaRtpPayload(
 	if len(payload) > MaxEnvelopeSize {
 		return nil, fmt.Errorf("%w: %d", ErrEnvelopeTooLarge, len(payload))
 	}
+	prometheus.RecordRelayFbEncode(time.Since(start))
 	return payload, nil
 }
