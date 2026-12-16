@@ -222,7 +222,7 @@ func (m *Manager) runControlLoop(link *Link) error {
 	for {
 		select {
 		case <-link.Done():
-			return ErrLinkClosed
+			return link.closeCause()
 		case err := <-errCh:
 			return err
 		case <-ticker.C:
@@ -272,7 +272,7 @@ func (m *Manager) readControlLoop(link *Link) error {
 	ctrl := link.Control()
 	for {
 		if link.IsClosed() {
-			return ErrLinkClosed
+			return link.closeCause()
 		}
 		_ = ctrl.SetReadDeadline(time.Now().Add(m.heartbeatTimeout))
 		env, err := ReadEnvelope(ctrl)

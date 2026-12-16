@@ -16,6 +16,7 @@ package relaylink
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"sync"
 	"time"
@@ -34,6 +35,9 @@ var (
 	ErrNilConnection        = errors.New("relaylink: nil connection")
 	ErrNotReady             = errors.New("relaylink: link not ready")
 )
+
+// audioMediaIndex is the media connection that carries audio. Audio is never dropped under backpressure.
+const audioMediaIndex = 0
 
 // LinkState is the session lifecycle of a node-to-node Link.
 type LinkState int32
@@ -55,15 +59,25 @@ func MediaConnCount(videoConnections int) int {
 
 // Link is the set of TCP connections between this node and one remote SFU.
 // One control connection + MediaConnCount media connections (audio at index 0).
+// Each connection has its own send queue, so a slow connection does not hold up the others.
 type Link struct {
 	RemoteNodeID livekit.NodeID
 	RemoteAddr   string
 
-	mu             sync.RWMutex
-	control        net.Conn
-	media          []net.Conn
-	controlWriteMu sync.Mutex
-	mediaWriteMu   []sync.Mutex
+	mu      sync.RWMutex
+	control net.Conn
+	media   []net.Conn
+
+	// controlQ and mediaQ are the outbound queues of the connections above
+	controlQ *sendQueue
+	mediaQ   []*sendQueue
+	// bp decides when a queue drops video or disconnects
+	bp backpressure
+	// cause is why the link was closed, when it was closed
+	cause error
+
+	// dropped counts video frames refused by a queue under backpressure
+	dropped atomic.Uint64
 
 	state    atomic.Int32
 	epoch    atomic.Uint64
@@ -77,15 +91,27 @@ type Link struct {
 	sessionOnce sync.Once
 }
 
-func newLink(remoteNodeID livekit.NodeID, remoteAddr string, mediaCount int, epoch uint64, outbound bool) *Link {
+func newLink(
+	remoteNodeID livekit.NodeID,
+	remoteAddr string,
+	mediaCount int,
+	epoch uint64,
+	outbound bool,
+	bp backpressure,
+) *Link {
 	l := &Link{
 		RemoteNodeID: remoteNodeID,
 		RemoteAddr:   remoteAddr,
 		media:        make([]net.Conn, mediaCount),
-		mediaWriteMu: make([]sync.Mutex, mediaCount),
+		controlQ:     newSendQueue(),
+		mediaQ:       make([]*sendQueue, mediaCount),
+		bp:           bp,
 		outbound:     outbound,
 		readyCh:      make(chan struct{}),
 		doneCh:       make(chan struct{}),
+	}
+	for i := range l.mediaQ {
+		l.mediaQ[i] = newSendQueue()
 	}
 	l.epoch.Store(epoch)
 	l.state.Store(int32(LinkStateConnecting))
@@ -112,6 +138,11 @@ func (l *Link) MediaCount() int {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	return len(l.media)
+}
+
+// DroppedFrames returns the number of video frames refused under backpressure since the link was created.
+func (l *Link) DroppedFrames() uint64 {
+	return l.dropped.Load()
 }
 
 func (l *Link) IsComplete() bool {
@@ -156,6 +187,16 @@ func (l *Link) Done() <-chan struct{} {
 	return l.doneCh
 }
 
+// closeCause returns why the link was closed, or ErrLinkClosed when no specific cause was recorded.
+func (l *Link) closeCause() error {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	if l.cause != nil {
+		return l.cause
+	}
+	return ErrLinkClosed
+}
+
 func (l *Link) touchRecv() {
 	l.lastRecv.Store(time.Now().UnixNano())
 }
@@ -178,6 +219,7 @@ func (l *Link) setControl(c net.Conn) error {
 		return ErrControlExists
 	}
 	l.control = c
+	l.controlQ.start(c, l.onWriteError)
 	return nil
 }
 
@@ -198,6 +240,7 @@ func (l *Link) setMedia(index int, c net.Conn) error {
 		return ErrMediaIndexExists
 	}
 	l.media[index] = c
+	l.mediaQ[index].start(c, l.onWriteError)
 	return nil
 }
 
@@ -218,25 +261,30 @@ func (l *Link) markReady() {
 	}
 }
 
-// WriteControl serializes and writes a FlatBuffer envelope on the control connection.
+// WriteControl serializes a FlatBuffer envelope and queues it on the control connection. Control traffic is never
+// dropped: when its queue exceeds the disconnect limits the link is closed instead.
 func (l *Link) WriteControl(env *fbs.RelayEnvelopeT) error {
+	payload, err := EncodeEnvelope(env)
+	if err != nil {
+		return err
+	}
+	return l.writeControlPayload(payload)
+}
+
+func (l *Link) writeControlPayload(payload []byte) error {
 	if l.closed.Load() {
 		return ErrLinkClosed
 	}
 	l.mu.RLock()
-	conn := l.control
+	hasConn := l.control != nil
 	l.mu.RUnlock()
-	if conn == nil {
+	if !hasConn {
 		return ErrLinkIncomplete
 	}
-
-	l.controlWriteMu.Lock()
-	defer l.controlWriteMu.Unlock()
-	return WriteEnvelope(conn, env)
+	return l.enqueue(l.controlQueue(), payload, false)
 }
 
-// WriteMedia serializes and writes a FlatBuffer envelope on media connection index.
-// Concurrent writers for the same index are serialized; different indexes do not share a lock.
+// WriteMedia serializes and queues a FlatBuffer envelope on media connection index. It is never dropped.
 func (l *Link) WriteMedia(index int, env *fbs.RelayEnvelopeT) error {
 	payload, err := EncodeEnvelope(env)
 	if err != nil {
@@ -245,30 +293,82 @@ func (l *Link) WriteMedia(index int, env *fbs.RelayEnvelopeT) error {
 	return l.WriteMediaPayload(index, payload)
 }
 
-// WriteMediaPayload writes a length-prefixed FlatBuffer payload on media connection index.
-// payload must remain valid for the duration of the call.
+// WriteMediaPayload queues a length-prefixed FlatBuffer payload on media connection index. It is never dropped.
+// payload is copied, so it may be reused once the call returns.
 func (l *Link) WriteMediaPayload(index int, payload []byte) error {
+	return l.writeMedia(index, payload, false)
+}
+
+// WriteMediaRTP queues a MediaRtp payload on media connection index. A non-keyframe video payload is refused with
+// ErrMediaBackpressure when the connection is congested; the caller then holds back until the next keyframe.
+// Audio (index 0) and keyframes are never refused for backpressure. payload is copied.
+func (l *Link) WriteMediaRTP(index int, payload []byte, keyframe bool) error {
+	droppable := index != audioMediaIndex && !keyframe
+	return l.writeMedia(index, payload, droppable)
+}
+
+func (l *Link) writeMedia(index int, payload []byte, droppable bool) error {
 	if l.closed.Load() {
 		return ErrLinkClosed
 	}
-	l.mu.RLock()
-	if index < 0 || index >= len(l.media) {
-		l.mu.RUnlock()
-		return ErrMediaIndexOutOfRange
+	q, err := l.mediaQueue(index)
+	if err != nil {
+		return err
 	}
-	conn := l.media[index]
-	writeMu := &l.mediaWriteMu[index]
-	l.mu.RUnlock()
-	if conn == nil {
-		return ErrLinkIncomplete
-	}
+	return l.enqueue(q, payload, droppable)
+}
 
-	writeMu.Lock()
-	defer writeMu.Unlock()
-	return WriteEnvelopePayload(conn, payload)
+func (l *Link) mediaQueue(index int) (*sendQueue, error) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	if index < 0 || index >= len(l.media) {
+		return nil, ErrMediaIndexOutOfRange
+	}
+	if l.media[index] == nil {
+		return nil, ErrLinkIncomplete
+	}
+	return l.mediaQ[index], nil
+}
+
+func (l *Link) controlQueue() *sendQueue {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.controlQ
+}
+
+// enqueue queues payload on q and applies the backpressure policy. A disconnect limit closes the link.
+func (l *Link) enqueue(q *sendQueue, payload []byte, droppable bool) error {
+	err := q.enqueue(payload, l.bp, droppable)
+	switch {
+	case errors.Is(err, errBackpressureDisconnect):
+		_ = l.closeWithCause(fmt.Errorf("%w: send queue over disconnect limit", ErrLinkClosed))
+		return ErrLinkClosed
+	case errors.Is(err, ErrMediaBackpressure):
+		l.dropped.Inc()
+	}
+	return err
+}
+
+// onWriteError closes the link after a write on one of its connections failed. The session reader then sees Done.
+func (l *Link) onWriteError(err error) {
+	_ = l.closeWithCause(fmt.Errorf("relaylink: write failed: %w", err))
 }
 
 func (l *Link) Close() error {
+	return l.closeWithCause(ErrLinkClosed)
+}
+
+// closeAfterFlush closes the link once its queued control frames are written, or once deadline passes. Frames that
+// are still queued at the deadline are discarded. Use it when the peer should still receive what was sent before.
+func (l *Link) closeAfterFlush(deadline time.Time) error {
+	for !l.IsClosed() && l.controlQ.Len() > 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	return l.Close()
+}
+
+// closeWithCause closes the link once, recording cause as the reason. Only the first call takes effect.
+func (l *Link) closeWithCause(cause error) error {
 	if !l.closed.CompareAndSwap(false, true) {
 		return nil
 	}
@@ -289,6 +389,8 @@ func (l *Link) Close() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
+	l.cause = cause
+
 	var firstErr error
 	closeOne := func(c net.Conn) {
 		if c == nil {
@@ -298,9 +400,11 @@ func (l *Link) Close() error {
 			firstErr = err
 		}
 	}
+	l.controlQ.close()
 	closeOne(l.control)
 	l.control = nil
 	for i, c := range l.media {
+		l.mediaQ[i].close()
 		closeOne(c)
 		l.media[i] = nil
 	}

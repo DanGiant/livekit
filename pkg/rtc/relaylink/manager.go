@@ -70,6 +70,8 @@ type Manager struct {
 	reconnectMin      time.Duration
 	reconnectMax      time.Duration
 	dialTimeout       time.Duration
+	// bp is the send queue policy of every link of this node
+	bp backpressure
 
 	onReady    func(*Link)
 	onClosed   func(*Link, error)
@@ -160,6 +162,7 @@ func NewManager(params ManagerParams) (*Manager, error) {
 		reconnectMin:      reconnectMin,
 		reconnectMax:      reconnectMax,
 		dialTimeout:       defaultDialTimeout,
+		bp:                backpressureFromConfig(params.Config.Backpressure),
 		onReady:           params.OnReady,
 		onClosed:          params.OnClosed,
 		onEnvelope:        params.OnEnvelope,
@@ -242,8 +245,9 @@ func (m *Manager) Stop() {
 	if ln != nil {
 		_ = ln.Close()
 	}
+	deadline := time.Now().Add(closeFlushTimeout)
 	for _, link := range links {
-		_ = link.Close()
+		_ = link.closeAfterFlush(deadline)
 	}
 	m.wg.Wait()
 }
@@ -351,7 +355,7 @@ func (m *Manager) dialWithEpoch(ctx context.Context, remoteNodeID livekit.NodeID
 		m.mu.Unlock()
 	}()
 
-	link := newLink(remoteNodeID, addr, m.mediaCount, epoch, true)
+	link := newLink(remoteNodeID, addr, m.mediaCount, epoch, true, m.bp)
 
 	control, err := m.dialOne(ctx, addr, ConnHeader{
 		Kind:   ConnKindControl,
@@ -505,12 +509,12 @@ func (m *Manager) handleAccepted(conn net.Conn) error {
 	link := m.links[header.NodeID]
 	switch {
 	case link == nil || link.IsClosed():
-		link = newLink(header.NodeID, conn.RemoteAddr().String(), m.mediaCount, 1, false)
+		link = newLink(header.NodeID, conn.RemoteAddr().String(), m.mediaCount, 1, false, m.bp)
 		m.links[header.NodeID] = link
 	case link.IsReady() && header.Kind == ConnKindControl:
 		// Peer reconnect: replace the ready link.
 		old := link
-		link = newLink(header.NodeID, conn.RemoteAddr().String(), m.mediaCount, old.Epoch()+1, false)
+		link = newLink(header.NodeID, conn.RemoteAddr().String(), m.mediaCount, old.Epoch()+1, false, m.bp)
 		m.links[header.NodeID] = link
 		m.mu.Unlock()
 		_ = old.Close()
@@ -626,7 +630,7 @@ func (m *Manager) Remove(remoteNodeID livekit.NodeID) {
 	delete(m.targets, remoteNodeID)
 	m.mu.Unlock()
 	if link != nil {
-		_ = link.Close()
+		_ = link.closeAfterFlush(time.Now().Add(closeFlushTimeout))
 	}
 }
 

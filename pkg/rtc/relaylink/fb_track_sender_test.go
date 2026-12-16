@@ -50,6 +50,10 @@ func (r *recordingMediaWriter) WriteMedia(index int, env *fbs.RelayEnvelopeT) er
 	return r.WriteMediaPayload(index, payload)
 }
 
+func (r *recordingMediaWriter) WriteMediaRTP(index int, payload []byte, _ bool) error {
+	return r.WriteMediaPayload(index, payload)
+}
+
 func (r *recordingMediaWriter) WriteMediaPayload(_ int, payload []byte) error {
 	r.lock.Lock()
 	defer r.lock.Unlock()

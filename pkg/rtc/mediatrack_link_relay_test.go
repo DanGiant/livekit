@@ -59,6 +59,10 @@ func (w *fakeMediaWriter) WriteMedia(_ int, env *fbs.RelayEnvelopeT) error {
 	return nil
 }
 
+func (w *fakeMediaWriter) WriteMediaRTP(index int, payload []byte, _ bool) error {
+	return w.WriteMediaPayload(index, payload)
+}
+
 func (w *fakeMediaWriter) WriteMediaPayload(_ int, payload []byte) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()

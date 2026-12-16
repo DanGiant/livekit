@@ -62,6 +62,10 @@ type LocalTrackSender interface {
 	WriteSample(sample media.Sample, opts *SampleWriteOptions) error
 }
 
+// ErrPacketDroppedAwaitingKeyFrame is returned by a LocalTrackSender that dropped a packet under backpressure. It
+// sends nothing until the next keyframe, so the caller should ask the publisher for a keyframe of that layer.
+var ErrPacketDroppedAwaitingKeyFrame = errors.New("sfu: packet dropped, awaiting keyframe")
+
 // TrackSender defines an interface send media to remote peer
 type TrackSender interface {
 	UpTrackLayersChange()

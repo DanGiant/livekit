@@ -41,6 +41,8 @@ type MediaWriter interface {
 	IsReady() bool
 	WriteMedia(index int, env *fbs.RelayEnvelopeT) error
 	WriteMediaPayload(index int, payload []byte) error
+	// WriteMediaRTP queues a MediaRtp payload that may be dropped under backpressure unless it is a keyframe
+	WriteMediaRTP(index int, payload []byte, keyframe bool) error
 }
 
 var (
@@ -64,6 +66,10 @@ type FbTrackSenderParams struct {
 //
 // IsBound is true only when the writer is ready and SetBound(true) was called (TrackPublish
 // confirmed by a later step). WriteSample is unused for relay and returns an error.
+//
+// Under backpressure a video packet that is not a keyframe may be dropped. The sender then sends nothing more for
+// the layer until a keyframe, so the peer never decodes across the gap; the drop is reported as
+// sfu.ErrPacketDroppedAwaitingKeyFrame. Audio is never dropped.
 type FbTrackSender struct {
 	writer    MediaWriter
 	channelID uint32
@@ -74,6 +80,9 @@ type FbTrackSender struct {
 	bound  atomic.Bool
 	closed atomic.Bool
 	seq    atomic.Uint64
+
+	// awaitingKeyFrame is set after a drop, until the next keyframe is sent
+	awaitingKeyFrame atomic.Bool
 
 	rtpBufPool sync.Pool
 }
@@ -128,6 +137,16 @@ func (s *FbTrackSender) WriteRTP(p *rtp.Packet, opts *sfu.SampleWriteOptions) er
 		return ErrNilRTPPacket
 	}
 
+	keyframe := false
+	if opts != nil {
+		keyframe = opts.KeyFrame
+	}
+	droppable := s.mediaConn != audioMediaIndex
+	if droppable && !keyframe && s.awaitingKeyFrame.Load() {
+		// nothing but a keyframe may follow a drop: the peer cannot decode across the gap
+		return sfu.ErrPacketDroppedAwaitingKeyFrame
+	}
+
 	bufPtr := s.rtpBufPool.Get().(*[]byte)
 	buf := *bufPtr
 	size := p.MarshalSize()
@@ -142,10 +161,6 @@ func (s *FbTrackSender) WriteRTP(p *rtp.Packet, opts *sfu.SampleWriteOptions) er
 	}
 	rtpBytes := buf[:n]
 
-	keyframe := false
-	if opts != nil {
-		keyframe = opts.KeyFrame
-	}
 	dto := MediaRtpDTO{
 		ChannelID:  s.channelID,
 		SendTimeUs: uint64(time.Now().UnixMicro()),
@@ -164,8 +179,16 @@ func (s *FbTrackSender) WriteRTP(p *rtp.Packet, opts *sfu.SampleWriteOptions) er
 		return err
 	}
 
-	writeErr := s.writer.WriteMediaPayload(s.mediaConn, payload)
+	writeErr := s.writer.WriteMediaRTP(s.mediaConn, payload, keyframe)
 	releaseBuilder(builder)
+
+	switch {
+	case errors.Is(writeErr, ErrMediaBackpressure):
+		s.awaitingKeyFrame.Store(true)
+		return sfu.ErrPacketDroppedAwaitingKeyFrame
+	case writeErr == nil && keyframe:
+		s.awaitingKeyFrame.Store(false)
+	}
 	return writeErr
 }
 

@@ -1,6 +1,8 @@
 package sfu
 
 import (
+	"errors"
+
 	"github.com/livekit/livekit-server/pkg/sfu/buffer"
 	"github.com/livekit/livekit-server/pkg/sfu/mime"
 	"github.com/livekit/livekit-server/pkg/sfu/rtpstats"
@@ -488,6 +490,19 @@ func (d *RelayDownTrack) clearLayerKeyFrameSeen(layer int32) {
 	d.lastLayerPLINano[layer].Store(0)
 }
 
+// onLayerDroppedForKeyFrame re-arms the keyframe request of a layer whose packets the link dropped under
+// backpressure. Only the first drop after a keyframe re-arms it, so the requester does not send a PLI per packet;
+// the requester keeps asking the publisher until a keyframe of the layer gets through.
+func (d *RelayDownTrack) onLayerDroppedForKeyFrame(layer int32) {
+	if layer < 0 || layer > buffer.DefaultMaxLayerSpatial {
+		return
+	}
+	if d.layerKeyFrameSeen[layer].Swap(false) {
+		d.lastLayerPLINano[layer].Store(0)
+		d.postKeyFrameRequestEvent()
+	}
+}
+
 func (d *RelayDownTrack) markLayerKeyFrameSeen(layer int32) {
 	if layer < 0 || layer > buffer.DefaultMaxLayerSpatial {
 		return
@@ -574,6 +589,11 @@ func (d *RelayDownTrack) WriteRTP(extPkt *buffer.ExtPacket, layer int32) error {
 
 	opts := &SampleWriteOptions{KeyFrame: extPkt != nil && extPkt.KeyFrame}
 	if err := sender.WriteRTP(extPkt.Packet, opts); err != nil {
+		if errors.Is(err, ErrPacketDroppedAwaitingKeyFrame) {
+			// the link dropped this congested packet, an expected outcome: re-arm the keyframe request for the layer
+			d.onLayerDroppedForKeyFrame(layer)
+			return nil
+		}
 		if d.params.IsSimulcast {
 			d.params.Logger.Errorw("Simulcast WriteRTP failed", err, "layer", layer,
 				"PayloadType", extPkt.Packet.PayloadType, "SSRC", extPkt.Packet.SSRC,
