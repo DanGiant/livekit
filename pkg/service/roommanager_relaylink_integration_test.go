@@ -136,6 +136,8 @@ func newRelayTestNode(t *testing.T, identity livekit.ParticipantIdentity) *relay
 		State:    livekit.ParticipantInfo_ACTIVE,
 	})
 	require.NoError(t, room.Join(local, nil, &rtc.ParticipantOptions{AutoSubscribe: true}, nil))
+	local.StateReturns(livekit.ParticipantInfo_ACTIVE)
+	local.IsReadyReturns(true)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)

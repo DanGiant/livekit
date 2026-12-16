@@ -1070,11 +1070,29 @@ func (r *Room) SetMetadata(metadata string) <-chan struct{} {
 	return r.protoProxy.MarkDirty(true)
 }
 
+// ApplyRelayedRoomUpdate applies metadata and ActiveRecording that a peer announced with RoomUpdate. Local clients
+// are notified through the usual protoProxy path. Remote rooms are told the values are already known so they are not
+// bounced back to the peer.
+func (r *Room) ApplyRelayedRoomUpdate(metadata string, activeRecording bool) {
+	r.lock.Lock()
+	if r.protoRoom.Metadata == metadata && r.protoRoom.ActiveRecording == activeRecording {
+		r.lock.Unlock()
+		return
+	}
+	r.protoRoom.Metadata = metadata
+	r.protoRoom.ActiveRecording = activeRecording
+	r.lock.Unlock()
+	for _, remoteRoom := range r.GetRemoteRooms() {
+		remoteRoom.noteRoomUpdate(metadata, activeRecording)
+	}
+	<-r.protoProxy.MarkDirty(true)
+}
+
 func (r *Room) sendRoomUpdate() {
 	roomInfo := r.ToProto()
-	// Send update to participants
+	// Send update to local clients only; RelayIn sinks are null
 	for _, p := range r.GetParticipants() {
-		if !p.IsReady() {
+		if !p.IsReady() || p.IsRemoteRelay() {
 			continue
 		}
 
@@ -1082,6 +1100,9 @@ func (r *Room) sendRoomUpdate() {
 		if err != nil {
 			r.Logger.Warnw("failed to send room update", err, "participant", p.Identity())
 		}
+	}
+	for _, remoteRoom := range r.GetRemoteRooms() {
+		remoteRoom.SendRoomUpdate(roomInfo)
 	}
 }
 

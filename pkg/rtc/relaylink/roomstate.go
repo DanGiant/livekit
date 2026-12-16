@@ -37,6 +37,18 @@ type RoomSnapshotDTO struct {
 	Participants []*livekit.ParticipantInfo
 }
 
+// RoomUpdateDTO is the internal form of a RoomUpdate FlatBuffer body. Metadata and ActiveRecording are authoritative
+// for the peer's room view; NumParticipants is informational (the peer keeps its own local+RelayIn count).
+type RoomUpdateDTO struct {
+	RoomID           uint32
+	RoomName         string
+	Metadata         string
+	ActiveRecording  bool
+	NumParticipants  uint32
+	EmptyTimeout     uint32
+	DepartureTimeout uint32
+}
+
 // ParticipantJoinDTO is the internal form of a ParticipantJoin FlatBuffer body.
 type ParticipantJoinDTO struct {
 	RoomID      uint32
@@ -260,6 +272,36 @@ func DecodeDisconnectReason(r fbs.DisconnectReason) livekit.DisconnectReason {
 }
 
 // --- Encode / Decode room-state envelopes ---
+
+// EncodeRoomUpdate builds a RelayEnvelope carrying RoomUpdate for dto.RoomID.
+func EncodeRoomUpdate(seq uint64, dto RoomUpdateDTO) *fbs.RelayEnvelopeT {
+	return newEnvelope(seq, dto.RoomID, fbs.EnvelopeBodyRoomUpdate, &fbs.RoomUpdateT{
+		RoomId:           dto.RoomID,
+		RoomName:         dto.RoomName,
+		Metadata:         dto.Metadata,
+		ActiveRecording:  dto.ActiveRecording,
+		NumParticipants:  dto.NumParticipants,
+		EmptyTimeout:     dto.EmptyTimeout,
+		DepartureTimeout: dto.DepartureTimeout,
+	})
+}
+
+// DecodeRoomUpdate extracts RoomUpdateDTO from a RelayEnvelope.
+func DecodeRoomUpdate(env *fbs.RelayEnvelopeT) (RoomUpdateDTO, error) {
+	body, err := envelopeBody[*fbs.RoomUpdateT](env, fbs.EnvelopeBodyRoomUpdate)
+	if err != nil {
+		return RoomUpdateDTO{}, err
+	}
+	return RoomUpdateDTO{
+		RoomID:           body.RoomId,
+		RoomName:         body.RoomName,
+		Metadata:         body.Metadata,
+		ActiveRecording:  body.ActiveRecording,
+		NumParticipants:  body.NumParticipants,
+		EmptyTimeout:     body.EmptyTimeout,
+		DepartureTimeout: body.DepartureTimeout,
+	}, nil
+}
 
 func EncodeRoomSnapshot(seq uint64, dto RoomSnapshotDTO) (*fbs.RelayEnvelopeT, error) {
 	joins := make([]*fbs.ParticipantJoinT, 0, len(dto.Participants))

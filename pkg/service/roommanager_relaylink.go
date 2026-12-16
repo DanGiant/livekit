@@ -262,6 +262,19 @@ func (r *RoomManager) onRelayEnvelope(link *relaylink.Link, env *fbs.RelayEnvelo
 			logger.Warnw("relay: end RelayIn participant failed", err, "room", roomName)
 		}
 
+	case fbs.EnvelopeBodyRoomUpdate:
+		dto, err := relaylink.DecodeRoomUpdate(env)
+		if err != nil {
+			logger.Debugw("relay: bad RoomUpdate", "err", err)
+			return
+		}
+		roomName, ok := r.roomNameForRelayID(env.RoomId)
+		if !ok {
+			logger.Debugw("relay: RoomUpdate for unknown room", "roomID", env.RoomId)
+			return
+		}
+		r.applyRoomUpdate(ctx, roomName, dto)
+
 	case fbs.EnvelopeBodyRoomSnapshot:
 		dto, err := relaylink.DecodeRoomSnapshot(env)
 		if err != nil {
@@ -420,6 +433,17 @@ func (r *RoomManager) applyLayerSubscription(ctx context.Context, roomName livek
 		return
 	}
 	remoteRoom.UpdateLayerSubscription(livekit.TrackID(dto.TrackSID), dto.Qualities)
+}
+
+// applyRoomUpdate applies metadata and ActiveRecording that a peer announced. Local clients are notified; the change
+// is not relayed back. NumParticipants from the peer is ignored: the local room keeps its own local+RelayIn count.
+func (r *RoomManager) applyRoomUpdate(ctx context.Context, roomName livekit.RoomName, dto relaylink.RoomUpdateDTO) {
+	room, err := r.GetRoomByName(ctx, roomName)
+	if err != nil {
+		return
+	}
+	defer room.Release()
+	room.ApplyRelayedRoomUpdate(dto.Metadata, dto.ActiveRecording)
 }
 
 // applyParticipantUpdate applies a name/metadata/attributes/permission change of a participant that origin announced

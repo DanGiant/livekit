@@ -73,6 +73,10 @@ type RemoteRoom struct {
 	srMu sync.Mutex
 	// mutedSent is the mute state of each relayed track as last announced to the peer with TrackMuted
 	mutedSent map[livekit.TrackID]bool
+	// lastRoomUpdate is the metadata and ActiveRecording last announced with RoomUpdate, when set
+	lastRoomUpdateSet  bool
+	lastRoomUpdateMeta string
+	lastRoomUpdateRec  bool
 
 	onParticipantStateChange func(p types.LocalParticipant, state livekit.ParticipantInfo_State)
 	onClose                  []func()
@@ -914,6 +918,45 @@ func (m *RemoteRoom) participantJoinEnvelope(p types.LocalParticipant) (*fbs.Rel
 // participants. It fails while the RelayLink is not ready.
 func (m *RemoteRoom) SendDataPacket(dto relaylink.DataPacketRelayDTO) error {
 	return m.roomManager.SendRelayEnvelope(m.remoteNodeID, relaylink.EncodeDataPacketRelay(0, dto))
+}
+
+// noteRoomUpdate records metadata and ActiveRecording as already announced, so SendRoomUpdate skips them.
+// Used when a peer applied a RoomUpdate, so the change is not bounced back.
+func (m *RemoteRoom) noteRoomUpdate(metadata string, activeRecording bool) {
+	m.lock.Lock()
+	m.lastRoomUpdateSet = true
+	m.lastRoomUpdateMeta = metadata
+	m.lastRoomUpdateRec = activeRecording
+	m.lock.Unlock()
+}
+
+// SendRoomUpdate announces the local room's metadata and ActiveRecording to the peer with RoomUpdate.
+// Identical values to the last announcement are skipped so a peer bounce cannot loop.
+func (m *RemoteRoom) SendRoomUpdate(roomInfo *livekit.Room) {
+	if roomInfo == nil {
+		return
+	}
+	m.lock.Lock()
+	if m.lastRoomUpdateSet && m.lastRoomUpdateMeta == roomInfo.Metadata && m.lastRoomUpdateRec == roomInfo.ActiveRecording {
+		m.lock.Unlock()
+		return
+	}
+	m.lock.Unlock()
+
+	env := relaylink.EncodeRoomUpdate(0, relaylink.RoomUpdateDTO{
+		RoomID:           relaylink.RoomID(string(m.room.Name())),
+		RoomName:         string(m.room.Name()),
+		Metadata:         roomInfo.Metadata,
+		ActiveRecording:  roomInfo.ActiveRecording,
+		NumParticipants:  uint32(roomInfo.NumParticipants),
+		EmptyTimeout:     roomInfo.EmptyTimeout,
+		DepartureTimeout: roomInfo.DepartureTimeout,
+	})
+	if err := m.roomManager.SendRelayEnvelope(m.remoteNodeID, env); err != nil {
+		m.logger.Debugw("send room update failed", "err", err, "remoteNodeID", m.remoteNodeID)
+		return
+	}
+	m.noteRoomUpdate(roomInfo.Metadata, roomInfo.ActiveRecording)
 }
 
 // SendRoomSnapshot sends the room's relayable local participants to the peer as a RoomSnapshot.

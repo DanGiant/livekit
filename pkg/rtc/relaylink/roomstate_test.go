@@ -122,6 +122,28 @@ func TestTrackInfo_RoundTrip(t *testing.T) {
 	require.Equal(t, uint32(1700000), out.Layers[1].Bitrate)
 }
 
+func TestEncodeDecode_RoomUpdate(t *testing.T) {
+	in := RoomUpdateDTO{
+		RoomID:           11,
+		RoomName:         "shared",
+		Metadata:         "room-meta",
+		ActiveRecording:  true,
+		NumParticipants:  3,
+		EmptyTimeout:     300,
+		DepartureTimeout: 20,
+	}
+	env := EncodeRoomUpdate(4, in)
+	require.Equal(t, fbs.EnvelopeBodyRoomUpdate, env.Body.Type)
+	require.Equal(t, uint32(11), env.RoomId)
+
+	decoded, err := DecodeRoomUpdate(roundTripEnvelope(t, env))
+	require.NoError(t, err)
+	require.Equal(t, in, decoded)
+
+	_, err = DecodeRoomUpdate(EncodeParticipantLeave(0, ParticipantLeaveDTO{RoomID: 1, ParticipantSID: "PA_x"}))
+	require.ErrorIs(t, err, ErrBadEnvelope)
+}
+
 func TestEncodeDecode_RoomSnapshot(t *testing.T) {
 	in := RoomSnapshotDTO{
 		RoomName:     "demo",
