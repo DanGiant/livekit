@@ -1076,6 +1076,34 @@ func (r *Room) SetMetadata(metadata string) <-chan struct{} {
 	return r.protoProxy.MarkDirty(true)
 }
 
+// relayConnectionQualities announces the connection quality of local participants to every remote room. Each remote
+// room sends only the participants it actively relays, and only when one of them changed.
+func (r *Room) relayConnectionQualities(infos []*livekit.ConnectionQualityInfo) {
+	if len(infos) == 0 {
+		return
+	}
+	for _, remoteRoom := range r.GetRemoteRooms() {
+		remoteRoom.SendConnectionQualityUpdate(infos)
+	}
+}
+
+// relayedConnectionQualitySetter is implemented by a RelayIn participant that keeps the quality its origin reported.
+type relayedConnectionQualitySetter interface {
+	SetRelayConnectionQuality(quality livekit.ConnectionQuality, score float32)
+}
+
+// ApplyRelayedConnectionQuality sets the connection quality that a peer reported for a RelayIn participant. The
+// room's connection quality worker then broadcasts it to the local subscribers of that participant. The change is
+// not relayed back.
+func (r *Room) ApplyRelayedConnectionQuality(p types.LocalParticipant, quality livekit.ConnectionQuality, score float32) {
+	if p == nil || !p.IsRemoteRelay() {
+		return
+	}
+	if s, ok := p.(relayedConnectionQualitySetter); ok {
+		s.SetRelayConnectionQuality(quality, score)
+	}
+}
+
 // ApplyRelayedRoomUpdate applies metadata and ActiveRecording that a peer announced with RoomUpdate. Local clients
 // are notified through the usual protoProxy path. Remote rooms are told the values are already known so they are not
 // bounced back to the peer.
@@ -1896,6 +1924,7 @@ func (r *Room) connectionQualityWorker() {
 
 		participants := r.GetParticipants()
 		nowConnectionInfos := make(map[livekit.ParticipantID]*livekit.ConnectionQualityInfo, len(participants))
+		var localConnectionInfos []*livekit.ConnectionQualityInfo
 
 		for _, p := range participants {
 			if p.State() != livekit.ParticipantInfo_ACTIVE {
@@ -1904,8 +1933,13 @@ func (r *Room) connectionQualityWorker() {
 
 			if q := p.GetConnectionQuality(); q != nil {
 				nowConnectionInfos[p.ID()] = q
+				// RelayIn participants are reported by their origin node, they are not relayed on again
+				if !p.IsRemoteRelay() {
+					localConnectionInfos = append(localConnectionInfos, q)
+				}
 			}
 		}
+		r.relayConnectionQualities(localConnectionInfos)
 
 		// send an update if there is a change
 		//   - new participant

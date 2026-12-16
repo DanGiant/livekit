@@ -199,6 +199,8 @@ type ParticipantImpl struct {
 	isPublisher atomic.Bool
 
 	isRemoteRelay atomic.Bool
+	// relayConnectionQuality is the quality the origin node reported for a RelayIn; nil until the first report
+	relayConnectionQuality atomic.Pointer[livekit.ConnectionQualityInfo]
 
 	sessionStartRecorded atomic.Bool
 	lastActiveAt         atomic.Pointer[time.Time]
@@ -1322,7 +1324,34 @@ func (p *ParticipantImpl) OnICEConfigChanged(f func(participant types.LocalParti
 	p.lock.Unlock()
 }
 
+// SetRelayConnectionQuality records the connection quality that the origin node reported for this RelayIn. It is a
+// no-op for a local participant.
+func (p *ParticipantImpl) SetRelayConnectionQuality(quality livekit.ConnectionQuality, score float32) {
+	if !p.IsRemoteRelay() {
+		return
+	}
+	p.relayConnectionQuality.Store(&livekit.ConnectionQualityInfo{
+		Quality: quality,
+		Score:   score,
+	})
+}
+
 func (p *ParticipantImpl) GetConnectionQuality() *livekit.ConnectionQualityInfo {
+	// a RelayIn reports the quality measured on its origin node, not the local relay receivers
+	if p.IsRemoteRelay() {
+		if relayed := p.relayConnectionQuality.Load(); relayed != nil {
+			quality := relayed.Quality
+			if quality == livekit.ConnectionQuality_LOST && !p.ProtocolVersion().SupportsConnectionQualityLost() {
+				quality = livekit.ConnectionQuality_POOR
+			}
+			return &livekit.ConnectionQualityInfo{
+				ParticipantSid: string(p.ID()),
+				Quality:        quality,
+				Score:          relayed.Score,
+			}
+		}
+	}
+
 	minQuality := livekit.ConnectionQuality_EXCELLENT
 	minScore := connectionquality.MaxMOS
 

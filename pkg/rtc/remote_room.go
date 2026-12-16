@@ -77,6 +77,8 @@ type RemoteRoom struct {
 	lastRoomUpdateSet  bool
 	lastRoomUpdateMeta string
 	lastRoomUpdateRec  bool
+	// cqSent is the connection quality of each relayed participant as last announced with ConnectionQualityUpdate
+	cqSent map[livekit.ParticipantID]livekit.ConnectionQuality
 
 	onParticipantStateChange func(p types.LocalParticipant, state livekit.ParticipantInfo_State)
 	onClose                  []func()
@@ -94,6 +96,7 @@ func NewRemoteRoom(params RemoteRoomParams) *RemoteRoom {
 		channelTracks:        make(map[uint32]channelRelayTarget),
 		layerDemand:          make(map[livekit.TrackID]livekit.VideoQuality),
 		mutedSent:            make(map[livekit.TrackID]bool),
+		cqSent:               make(map[livekit.ParticipantID]livekit.ConnectionQuality),
 		reconcileCh:          make(chan livekit.ParticipantID, 50),
 		closeCh:              make(chan struct{}),
 		doneCh:               make(chan struct{}),
@@ -926,6 +929,8 @@ func (m *RemoteRoom) closeTrackRelays(r *participantRelaying) {
 		delete(m.layerDemand, trackID)
 		delete(m.mutedSent, trackID)
 	}
+	// the peer drops the RelayIn with the ParticipantLeave, so a later relay of this participant must announce again
+	delete(m.cqSent, r.participantID)
 	m.lock.Unlock()
 
 	for trackID, relayedTrack := range tracks {
@@ -940,6 +945,67 @@ func (m *RemoteRoom) closeTrackRelays(r *participantRelaying) {
 			}})
 		}
 	}
+}
+
+// SendConnectionQualityUpdate announces the connection quality of the relayed participants among infos to the peer,
+// so the peer can broadcast it for the RelayIn of each participant. infos come from the room's connection quality
+// worker, which runs every connectionquality.UpdateInterval, so this is low frequency. A send happens only when a
+// relayed participant newly became relayed or its quality changed since the last announcement. A failed send is
+// retried on the next tick.
+func (m *RemoteRoom) SendConnectionQualityUpdate(infos []*livekit.ConnectionQualityInfo) {
+	relayed := make([]*livekit.ConnectionQualityInfo, 0, len(infos))
+	for _, info := range infos {
+		if info == nil {
+			continue
+		}
+		if m.isRelayingActive(livekit.ParticipantID(info.ParticipantSid)) {
+			relayed = append(relayed, info)
+		}
+	}
+	if len(relayed) == 0 {
+		return
+	}
+
+	m.lock.RLock()
+	changed := false
+	for _, info := range relayed {
+		if prev, ok := m.cqSent[livekit.ParticipantID(info.ParticipantSid)]; !ok || prev != info.Quality {
+			changed = true
+			break
+		}
+	}
+	m.lock.RUnlock()
+	if !changed {
+		return
+	}
+
+	env := relaylink.EncodeConnectionQualityUpdate(0, relaylink.ConnectionQualityUpdateDTO{
+		RoomID:  relaylink.RoomID(string(m.room.Name())),
+		Updates: relayed,
+	})
+	if err := m.roomManager.SendRelayEnvelope(m.remoteNodeID, env); err != nil {
+		m.logger.Debugw("send connection quality update failed", "err", err, "remoteNodeID", m.remoteNodeID)
+		return
+	}
+
+	m.lock.Lock()
+	for _, info := range relayed {
+		m.cqSent[livekit.ParticipantID(info.ParticipantSid)] = info.Quality
+	}
+	m.lock.Unlock()
+}
+
+// isRelayingActive reports whether participantID is ACTIVE on the peer: desired, relayed, and not ending.
+func (m *RemoteRoom) isRelayingActive(participantID livekit.ParticipantID) bool {
+	m.lock.RLock()
+	r := m.participantRelayings[participantID]
+	m.lock.RUnlock()
+	if r == nil {
+		return false
+	}
+	r.lock.RLock()
+	defer r.lock.RUnlock()
+	return r.state == RelayingStatus_ACTIVE && r.desired && r.relayed
 }
 
 // participantJoinEnvelope builds the FlatBuffer ParticipantJoin that announces a local participant to the peer.

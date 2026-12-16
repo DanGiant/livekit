@@ -275,6 +275,19 @@ func (r *RoomManager) onRelayEnvelope(link *relaylink.Link, env *fbs.RelayEnvelo
 		}
 		r.applySubscriptionPermissionUpdate(ctx, roomName, origin, dto)
 
+	case fbs.EnvelopeBodyConnectionQualityUpdate:
+		dto, err := relaylink.DecodeConnectionQualityUpdate(env)
+		if err != nil {
+			logger.Debugw("relay: bad ConnectionQualityUpdate", "err", err)
+			return
+		}
+		roomName, ok := r.roomNameForRelayID(env.RoomId)
+		if !ok {
+			logger.Debugw("relay: ConnectionQualityUpdate for unknown room", "roomID", env.RoomId)
+			return
+		}
+		r.applyConnectionQualityUpdate(ctx, roomName, origin, dto)
+
 	case fbs.EnvelopeBodyRoomUpdate:
 		dto, err := relaylink.DecodeRoomUpdate(env)
 		if err != nil {
@@ -469,6 +482,33 @@ func (r *RoomManager) applySubscriptionPermissionUpdate(
 	if err := room.UpdateSubscriptionPermission(p, dto.Permission); err != nil {
 		logger.Debugw("relay: apply SubscriptionPermissionUpdate failed", "err", err,
 			"publisher", dto.PublisherSID, "remoteNodeID", origin)
+	}
+}
+
+// applyConnectionQualityUpdate sets the quality origin reported for each of its relayed participants on the matching
+// RelayIn. Entries for a SID that is not a RelayIn of origin are ignored. The room's connection quality worker
+// broadcasts the new quality to local subscribers; the change is not relayed on again.
+func (r *RoomManager) applyConnectionQualityUpdate(
+	ctx context.Context,
+	roomName livekit.RoomName,
+	origin livekit.NodeID,
+	dto relaylink.ConnectionQualityUpdateDTO,
+) {
+	if len(dto.Updates) == 0 {
+		return
+	}
+	room, err := r.GetRoomByName(ctx, roomName)
+	if err != nil {
+		return
+	}
+	defer room.Release()
+
+	for _, info := range dto.Updates {
+		p := room.GetParticipantByID(livekit.ParticipantID(info.ParticipantSid))
+		if p == nil || !p.IsRemoteRelay() || r.relayOrigin(p.ID()) != origin {
+			continue
+		}
+		room.ApplyRelayedConnectionQuality(p, info.Quality, info.Score)
 	}
 }
 
